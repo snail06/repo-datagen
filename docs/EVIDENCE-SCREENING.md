@@ -199,7 +199,7 @@ llms:
 ```yaml
 target: 20
 oversample: 1.8      # 每轮候选 = ceil(target * oversample)
-max_rounds: 3        # 未达标时自动补轮
+max_rounds: 3        # 未达标时自动补轮（1–50）
 quality_profile: standard   # strict | standard | static
 ```
 
@@ -212,6 +212,8 @@ quality_profile: standard   # strict | standard | static
 - `strict` 缺模型 / 缺 Docker 直接报错；`standard` 缺 Docker 也报错（请显式选择 `static`）。
 - `standard`/`strict` 在只导出 SFT 时也会先渲染并验证 Harbor 任务，`publish_harbor=false` 时不生成发布 ZIP。
 - 每轮用 `--skip` / candidate offset 换历史窗口和变异函数；`round-2/`、`round-3/` 保留审计。
+- 停止原因写入 `stop_reason`：`target_met`、`supply_exhausted`（连续两轮无新候选）或 `max_rounds`。
+- 正式 Harbor 清洗可选 `docker` 模式，直接复用 `EvidenceGate`，不再要求 `harbor` CLI。
 - 最终 `dataset_summary.json` 记录 `target`、`delivered`、`target_met`、`shortfall`、逐轮统计。
 - 发布 ZIP 只含 `selected=true`；有 RL 任务时额外生成 `harbor-rl.zip`，并写 `release.json`。
 

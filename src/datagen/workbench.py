@@ -197,10 +197,15 @@ def clean_request(data):
     oversample = data.get("oversample", 1.8)
     if type(oversample) not in (int, float) or not 1.0 <= float(oversample) <= 3.0:
         raise ValueError("过采样倍数须为 1.0 至 3.0")
-    limit = min(200, max(1, math.ceil(target * float(oversample))))
+    if data.get("limit") is not None:
+        limit = data.get("limit")
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("候选上限须为 1 至 200")
+    else:
+        limit = min(200, max(1, math.ceil(target * float(oversample))))
     max_rounds = data.get("max_rounds", 3)
-    if type(max_rounds) is not int or not 1 <= max_rounds <= 5:
-        raise ValueError("最大补轮次数须为 1 至 5")
+    if type(max_rounds) is not int or not 1 <= max_rounds <= 50:
+        raise ValueError("最大补轮次数须为 1 至 50")
     profile = data.get("quality_profile", "standard")
     if profile not in PROFILES:
         raise ValueError("质量档必须是 strict、standard 或 static")
@@ -432,7 +437,8 @@ def delivery_summary(config, report):
     target = config.get("selection", {}).get("target")
     if config.get("operation") != "generate" or target is None:
         return {}
-    counts = {"sft": report["exports"].get("sft_jsonl", {}).get("num_train", 0),
+    counts = {"sft": (report["exports"].get("sft_jsonl", {}).get("num_train", 0)
+                      + report["exports"].get("sft_jsonl", {}).get("num_val", 0)),
               "harbor": report["exports"].get("harbor_candidates", {}).get(
                   "delivered", report["exports"].get("harbor_candidates", {}).get("num_rl", 0))}
     return {kind: {"target": target, "qualified": counts[kind],
@@ -540,9 +546,12 @@ class Runs:
                 from datagen.exporters.harbor_candidates import select_tasks
 
                 rounds = config.get("max_rounds", 1)
+                scan_step = min(1000, max(30, config["limit"] * 8))
                 records, round_reports, skipped = [], [], Counter()
                 commit_skips = Counter()
                 generated_count = 0
+                empty_rounds = 0
+                stop_reason = "max_rounds"
                 quality = None
                 report = {}
                 for round_index in range(rounds):
@@ -550,7 +559,7 @@ class Runs:
                     round_root.mkdir(parents=True, exist_ok=True)
                     round_config = {
                         **config,
-                        "commit_offset": config.get("commit_offset", 0) + round_index * config["limit"],
+                        "commit_offset": config.get("commit_offset", 0) + round_index * scan_step,
                         "candidate_offset": config.get("candidate_offset", 0) + round_index * config["limit"],
                     }
                     pipeline = Pipeline(generation_config(round_root, round_config, path, commit))
@@ -563,6 +572,7 @@ class Runs:
                     if checkpoint.is_file():
                         checkpoint.replace(raw)
                     generated_count += len(_read_jsonl(raw))
+                    empty_rounds = empty_rounds + 1 if not _read_jsonl(raw) else 0
                     harbor_round = report["exports"].get("harbor_candidates", {})
                     if round_root == root:
                         records.extend(harbor_round.get("tasks", []))
@@ -579,6 +589,10 @@ class Runs:
                     delivered = sum(1 for row in records if row.get("selected", True)
                                     and row.get("route", "unmeasured") in deliverable_routes)
                     if delivered >= config["target"]:
+                        stop_reason = "target_met"
+                        break
+                    if empty_rounds >= 2:
+                        stop_reason = "supply_exhausted"
                         break
                 select_tasks(records, config.get("selection", {}))
                 for row in records:
@@ -588,6 +602,8 @@ class Runs:
                     ("rl", "keep", "unmeasured")
                 delivered = sum(1 for row in records if row.get("selected", True)
                                 and row.get("route", "unmeasured") in deliverable_routes)
+                if delivered >= config.get("target", 0):
+                    stop_reason = "target_met"
                 out = root / "export" / "harbor_candidates"
                 out.mkdir(parents=True, exist_ok=True)
                 summary = {
@@ -600,6 +616,8 @@ class Runs:
                     "target": config.get("target"),
                     "target_met": delivered >= config.get("target", 0),
                     "shortfall": max(0, config.get("target", 0) - delivered),
+                    "stop_reason": stop_reason,
+                    "supply_exhausted": stop_reason == "supply_exhausted",
                     "publish": config.get("publish_harbor", True),
                     "verification": ("docker-evidence"
                                      if config.get("evidence", {}).get("mode") == "docker"
@@ -634,6 +652,8 @@ class Runs:
                               delivered=delivered,
                               target_met=summary["target_met"],
                               shortfall=summary["shortfall"],
+                              stop_reason=stop_reason,
+                              supply_exhausted=stop_reason == "supply_exhausted",
                               rounds=round_reports,
                               quality_profile=config.get("quality_profile"),
                               difficulties=dict(Counter(

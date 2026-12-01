@@ -63,14 +63,16 @@ datagen stats workbench-runs/<id>
 | --- | --- | --- |
 | `target` | 20 | 最终希望交付的合格任务数 |
 | `oversample` | 1.8 | 每轮候选数 = `target × oversample`，上限 200 |
-| `max_rounds` | 3 | 达标前最多自动补几轮；每轮通过 commit skip / mutation offset 换候选 |
+| `max_rounds` | 3 | 达标前最多自动补几轮（1–50）；每轮通过 commit skip / mutation offset 换候选 |
 | `quality_profile` | `standard` | `strict`：Docker 证据 + 模型难度都必须成功；`standard`：Docker 证据必须成功，难度可 `unmeasured`；`static`：仅规则检查 |
 
 - `strict` 要求配置模型；缺失时请求直接报错，不会静默降级。
 - `standard` / `strict` 会在**只导出 SFT** 时也先渲染 Harbor 任务并跑证据，SFT 继承 `evidence/difficulty/split` 标签；验证产物写入 `export/harbor_candidates`，但不发布 ZIP（`publish=false`）。
-- 达到目标后停止；未达标时 `report.json` / `dataset_summary.json` 记录 `target_met=false` 与 `shortfall`。
-- 发布 ZIP 只包含 `selected=true` 的任务；有 RL 任务时另出 `harbor-rl.zip`，并写 `release.json`。
+- 达到目标后停止；未达标时 `report.json` / `dataset_summary.json` 记录 `target_met=false`、`shortfall` 与 `stop_reason`（`target_met` / `supply_exhausted` / `max_rounds`）。
+- 界面顶部显示「计划生成 N 条」；运行结果区显示「计划交付 N 条 · 最终交付 M 条」及停止原因。
+- 发布 ZIP 只包含 `selected=true` 的任务；`harbor-rl.zip` 是宽口径 RL，`harbor-rl-train.zip` 只含 `rl_eligible` 的正式训练任务，并写 `release.json`。
 - 清洗阶段默认读取 `final.jsonl`（带证据/难度标签）；对工作台内同源数据可勾选“重跑 Docker 证据”，外部导入的 JSONL 只能做规则清洗（没有仓库快照）。
+- Harbor 清洗新增 `docker` 模式：直接复用本地 `EvidenceGate` 跑 NOP/ORACLE/F2P/P2P，不再要求 `harbor` CLI。
 
 对标 Repo2RLEnv 的路线差异、测试级验收门槛和横向比较方法见 [Repo2RLEnv 对照与验收标准](REPO2RLENV-COMPARISON.md)。
 

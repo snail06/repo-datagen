@@ -58,7 +58,7 @@ function updateForm() {
   drawMetadata($("config-summary"), [
     ["仓库来源", sources[source.value]],
     ["生成策略", strategies.map((value) => value === "commits" ? "提交记录" : "缺陷注入").join("、") || "未选择"],
-    ["最终交付数量", form.elements.target_count.value || "未设置"],
+    ["要求生成", form.elements.target_count.value || "未设置"],
     ["质量档", form.elements.quality_profile.value],
     ["过采样", form.elements.oversample.value],
     ["预估难度", levels[form.elements.difficulty.value] || "不限"],
@@ -391,6 +391,11 @@ function drawResult(run) {
   $("run-status").append(status(run.status, run));
   body.append(element("p", `任务 ID · ${run.id} · ${dateFormat.format(new Date(run.created))}`, "revision"));
   if (run.commit) body.append(element("p", `Git 快照 · ${run.commit}`, "revision"));
+  if (run.report?.target != null) {
+    const reason = {target_met: "已达到目标", supply_exhausted: "候选供给耗尽", max_rounds: "达到最大补轮次数"}[run.report.stop_reason] || "";
+    body.append(element("p", `要求生成 ${run.report.target} 条 · 最终生成 ${run.report.delivered} 条${reason ? " · " + reason : ""}`,
+      run.report.target_met === false ? "issue-summary" : "revision"));
+  }
   if (run.error) body.append(element("p", run.error, "error"));
   const total = run.funnel[0]?.total ?? "—";
   const kept = run.funnel.at(-1)?.alive ?? "—";

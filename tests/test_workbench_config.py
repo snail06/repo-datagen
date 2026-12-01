@@ -90,3 +90,24 @@ def test_profile_allowed_routes_and_selection():
     assert records[0]["selected"] is False
     assert records[0]["selection_reason"] == "route_not_deliverable"
     assert records[1]["selected"] is True
+
+
+def test_delivery_summary_reports_shortfall():
+    from datagen.workbench import delivery_summary
+    report = {"exports": {"sft_jsonl": {"num_train": 3},
+                          "harbor_candidates": {"delivered": 2, "num_rl": 2}}}
+    delivery = delivery_summary({"operation": "generate", "selection": {"target": 5},
+                                 "outputs": ["sft", "harbor"]}, report)
+    assert delivery["sft"]["delivered"] == 3 and delivery["sft"]["shortfall"] == 2
+    assert delivery["harbor"]["delivered"] == 2 and delivery["harbor"]["shortfall"] == 3
+    assert delivery["harbor"]["met"] is False
+
+
+def test_large_max_rounds_accepted():
+    config = clean_request({
+        "name": "demo", "operation": "generate", "source": "demo", "ref": "HEAD",
+        "target_count": 5, "max_rounds": 20, "quality_profile": "static",
+        "strategies": ["commits"], "difficulty": "any",
+        "runner": "unittest", "outputs": ["sft"],
+    })
+    assert config["max_rounds"] == 20

@@ -12,7 +12,7 @@ from datagen.core.registry import register
 from datagen.dataset_jobs import check_patch
 from datagen.exporters.harbor_candidates import node_task_plan, task_instruction
 from datagen.processors.basic import EMAIL, LengthFilter, PythonSyntaxCheck, SecretFilter
-from datagen.quality.instruction import assess_instruction
+from datagen.quality.instruction import assess_instruction, sanitize_instruction
 
 INFRA_STATUSES = {"service_unavailable", "budget_exhausted", "service_error", "missing_api_key"}
 
@@ -64,7 +64,7 @@ class WorkbenchQuality(Processor):
         if status in INFRA_STATUSES:
             # A provider outage must not erase a statically valid candidate.
             sample.labels.setdefault("instruction_quality", {})
-            sample.labels["instruction_quality"].update(fallback=True, reason=status)
+            sample.labels["instruction_quality"].update(status="fallback", fallback=True, reason=status)
             return
         if status not in ("static_pass", "model_pass"):
             sample.drop(f"quality:{status}")
@@ -137,6 +137,10 @@ class WorkbenchQuality(Processor):
                 return self.complete(sample, "invalid_review")
             if min(scores.values()) >= 4 and not ratings["leaks_answer"] and review_code == "none":
                 sample.labels["generation_model"] = {"status": "used", "model": self.spec["model"], "prompt_version": 2}
+                sample.labels["instruction_quality"] = {
+                    "status": "pass", "fallback": False, "scores": scores,
+                    "model": self.spec["model"], "repaired": bool(attempt),
+                }
                 return self.complete(sample, "model_pass", scores, repaired=bool(attempt))
         sample.problem = original
         self.complete(sample, "model_rejected", scores)
@@ -175,6 +179,7 @@ class WorkbenchQuality(Processor):
         if self.spec:
             self.rewrite_and_review(sample)
         else:
+            sample.problem = sanitize_instruction(sample.problem, sample)
             try:
                 sample.problem = task_instruction(sample)
             except ValueError:
@@ -184,11 +189,17 @@ class WorkbenchQuality(Processor):
             problems = assess_instruction(sample.problem, sample, min_chars=40,
                                           require_expected=False)
             hard = [item for item in problems
-                    if item.startswith(("instruction_contains_diff", "instruction_contains_commit_hash"))]
+                    if item.startswith(("instruction_leaks", "instruction_contains"))]
+            if hard:
+                sample.problem = sanitize_instruction(sample.problem, sample)
+                problems = assess_instruction(sample.problem, sample, min_chars=40,
+                                              require_expected=False)
+                hard = [item for item in problems
+                        if item.startswith(("instruction_leaks", "instruction_contains"))]
             if hard:
                 return self.complete(sample, hard[0])
             sample.labels["instruction_quality"] = {
-                "status": "pass" if not problems else "review",
+                "status": "pass" if not hard else "review",
                 "errors": problems,
             }
             self.complete(sample, "static_pass")

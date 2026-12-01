@@ -136,6 +136,12 @@ def node_task_plan(sample):
         package_type = manifest.get("type")
         if package_type in ("module", "commonjs"):
             files["package.json"] = json.dumps({"type": package_type})
+    # tsx uses tsconfig paths (@/*) and TypeScript resolution at runtime.
+    for config in ("tsconfig.json", "server/tsconfig.json", "tsconfig.base.json"):
+        if git_output(snapshot, "ls-tree", base, "--", config).strip():
+            content = read_blob(snapshot, base, config, 100_000)
+            if content:
+                files[config] = content
     return files, {target: selected[target]}, import_map
 
 
@@ -229,11 +235,14 @@ def render(sample, task, runner, *, install="auto", base_image=None, verifier_ti
         install_run += "\nRUN pip install --no-cache-dir pytest==8.4.2"
     image = NODE_IMAGE if node else (base_image or "python:3.11")
     packages = "git python3" if node else "git"
+    node_deps = ("\nRUN if [ -d /opt/deps/node_modules ]; then "
+                 "ln -sfn /opt/deps/node_modules /workspace/node_modules; fi") if node else ""
     write(task / "environment" / "Dockerfile",
           f"FROM {image}\nRUN if ! command -v git >/dev/null 2>&1"
           + (" || ! command -v python3 >/dev/null 2>&1" if node else "")
           + f"; then apt-get update && apt-get install -y --no-install-recommends {packages}"
-          " && rm -rf /var/lib/apt/lists/*; fi" + install_run + "\nWORKDIR /workspace\nCOPY repo/ .\n")
+          " && rm -rf /var/lib/apt/lists/*; fi" + install_run
+          + "\nWORKDIR /workspace\nCOPY repo/ .\n" + node_deps + "\n")
     for rel, content in tests.items():
         parts = PurePosixPath(rel).parts
         if any(part.endswith((".", " ")) or Path(part).is_reserved() for part in parts):
@@ -368,6 +377,12 @@ class HarborCandidates(Exporter):
         return LLMPatchSolver(self.ctx, llm_name=llm_name,
                               temperature=config.get("temperature", 0.2))
 
+    def _skip(self, sample, reason, skipped):
+        skipped[reason] += 1
+        if self.evidence_config.get("mode") == "docker":
+            # Strict/standard validation is a delivery gate, not just a report row.
+            sample.drop(f"harbor:{reason}")
+
     def export(self, samples, out_dir):
         out_dir.mkdir(parents=True, exist_ok=True)
         tasks, skipped = [], Counter()
@@ -376,23 +391,23 @@ class HarborCandidates(Exporter):
             languages = sample.labels.get("languages")
             node = (sample.verifier or {}).get("runtime") == "node-native"
             if languages and set(languages) != {"Python"} and not node:
-                skipped["unsupported_runtime"] += 1
+                self._skip(sample, "unsupported_runtime", skipped)
                 continue
             if not sample.verifier or sample.kind not in ("code_edit", "bug_fix"):
-                skipped["no_changed_python_test"] += 1
+                self._skip(sample, "no_changed_python_test", skipped)
                 continue
             commit = sample.source.get("commit")
             if not commit:
-                skipped["no_source_commit"] += 1
+                self._skip(sample, "no_source_commit", skipped)
                 continue
             if not sample.source.get("repo_path"):
-                skipped["no_repo_snapshot"] += 1
+                self._skip(sample, "no_repo_snapshot", skipped)
                 continue
             identity = (sample.source.get("repo_url") or sample.source.get("repo_path"),
                         sample.source.get("parent") or commit,
                         hashlib.sha256((sample.reference or "").encode()).hexdigest())
             if identity in seen:
-                skipped["duplicate_base_patch"] += 1
+                self._skip(sample, "duplicate_base_patch", skipped)
                 continue
             problems = assess_instruction(sample.problem, sample,
                                           min_chars=self.min_instruction_chars,
@@ -402,7 +417,7 @@ class HarborCandidates(Exporter):
             if self.require_expected_behavior:
                 hard += [item for item in problems if item == "instruction_missing_expected_behavior"]
             if hard:
-                skipped["instruction:" + hard[0].split(":", 1)[0]] += 1
+                self._skip(sample, "instruction:" + hard[0].split(":", 1)[0], skipped)
                 continue
             sample.labels["instruction_quality"] = {
                 "status": "pass" if not problems else "review",
@@ -418,7 +433,7 @@ class HarborCandidates(Exporter):
                     result = self.gate.run(task, sample)
                     image = result.image
                     if not result.verified:
-                        skipped[result.reason or "evidence_failed"] += 1
+                        self._skip(sample, result.reason or "evidence_failed", skipped)
                         shutil.rmtree(task, ignore_errors=True)
                         continue
                 if self.screen is not None:
@@ -429,7 +444,7 @@ class HarborCandidates(Exporter):
                                 else "static-only")
             except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
                 reason = str(error) if isinstance(error, ValueError) else "package_or_patch_check_failed"
-                skipped[reason] += 1
+                self._skip(sample, reason, skipped)
                 shutil.rmtree(task, ignore_errors=True)
                 continue
             seen.add(identity)
@@ -455,6 +470,7 @@ class HarborCandidates(Exporter):
                           "module": _module(sample),
                           "operator": sample.labels.get("mutation_operator"),
                           "split": sample.labels.get("split"),
+                          "instruction_quality": sample.labels.get("instruction_quality") or {},
                           "f2p": evidence.get("f2p", []), "p2p": evidence.get("p2p", []),
                           "evidence": {"nop": evidence.get("nop"), "oracle": evidence.get("oracle"),
                                        "canaries": evidence.get("canaries")}})
@@ -465,6 +481,7 @@ class HarborCandidates(Exporter):
                 and row.get("route") == "rl" and row.get("verification") == "docker-evidence"
                 and (row.get("valid_difficulty_trials") or 0) >= 3
                 and row["valid_difficulty_trials"] == row.get("pass_rate_k")
+                and (row.get("instruction_quality") or {}).get("status") == "pass"
                 and len(row["evidence"]["nop"] or []) >= 2
                 and len(row["evidence"]["oracle"] or []) >= 2
                 and bool(row.get("f2p")) and bool(row.get("p2p")))

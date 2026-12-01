@@ -30,8 +30,11 @@ def harbor_clean_config(data, name):
         if not path.is_absolute() or not (path.is_dir() or path.is_file() and path.suffix.lower() == ".zip"):
             raise ValueError("Harbor 输入必须是本地任务目录或 ZIP")
     mode = data.get("harbor_mode", "format")
-    if mode not in ("format", "grader", "calibrated"):
+    if mode not in ("format", "grader", "docker", "calibrated"):
         raise ValueError("请选择 Harbor 校验级别")
+    harbor_trials = data.get("harbor_trials", 2)
+    if type(harbor_trials) is not int or not 1 <= harbor_trials <= 5:
+        raise ValueError("Docker 证据重复次数须为 1 至 5")
     agent, model = data.get("harbor_agent", ""), data.get("harbor_model", "")
     attempts = data.get("harbor_attempts", 5)
     if type(attempts) is not int or not 3 <= attempts <= 20:
@@ -49,6 +52,7 @@ def harbor_clean_config(data, name):
     return dict(operation="clean", input_format="harbor", name=name, input_id=input_id,
                 input_path=location, harbor_mode=mode, harbor_agent=agent if mode == "calibrated" else "",
                 harbor_model=model if mode == "calibrated" else "", harbor_attempts=attempts,
+                harbor_trials=harbor_trials,
                 min_rate=lower, max_rate=upper,
                 require_test_evidence=data.get("require_test_evidence") is True)
 
@@ -277,9 +281,11 @@ def check_grader(executable, task, folder, row, require_test_evidence=False):
 
 def clean_harbor(root, source, config, progress):
     mode = config["harbor_mode"]
-    executable = shutil.which("harbor") if mode != "format" else None
-    if mode != "format" and (not executable or not shutil.which("docker")):
+    executable = shutil.which("harbor") if mode in ("grader", "calibrated") else None
+    if mode in ("grader", "calibrated") and (not executable or not shutil.which("docker")):
         raise ValueError("动态清洗需要 PATH 中可用的 Harbor CLI 和 Docker")
+    if mode == "docker" and not shutil.which("docker"):
+        raise ValueError("Docker 证据清洗需要 PATH 中可用的 Docker")
     if source.is_dir() and root.resolve().is_relative_to(source.resolve()):
         raise ValueError("Harbor 输入目录不能包含当前运行目录")
     staging = root / "harbor-input"
@@ -320,6 +326,27 @@ def clean_harbor(root, source, config, progress):
         dest = out / row["name"]
         shutil.copytree(task, dest)
         survivors.append((index, dest, row))
+    if mode == "docker":
+        from datagen.core.schema import Sample
+        from datagen.evidence.gate import EvidenceGate
+        from datagen.evidence.trial import DockerTrialRunner
+
+        gate = EvidenceGate(
+            DockerTrialRunner(), trials=config.get("harbor_trials", 2),
+            timeout=config.get("harbor_timeout", 600),
+            workdir=root / "harbor-evidence")
+        for index, task, row in survivors:
+            fix = task / "solution" / "fix.patch"
+            reference = fix.read_text("utf-8", "ignore") if fix.is_file() else ""
+            sample = Sample(kind="bug_fix", problem="", reference=reference,
+                            context={}, source={}, labels={})
+            row["input_content_sha256"] = task_digest(task)
+            result = gate.run(task, sample)
+            row["verification"] = "docker-evidence" if result.verified else "failed"
+            row["f2p"], row["p2p"] = result.f2p, result.p2p
+            if not result.verified:
+                row["reason"] = result.reason or "harbor_docker:failed"
+        record("harbor_docker")
     if executable:
         for index, task, row in survivors:
             if not any((task / "solution" / name).is_file()

@@ -35,12 +35,12 @@
         <form id="run-form">
           <div class="field-row wide">
             <label class="field">数据集名称<input name="name" required maxlength="80" value="pricing-demo"></label>
-            <label class="field">最终交付数量<input type="number" name="target_count" min="1" max="200" value="20" required><small class="result-note">每种所选格式的合格数量；不足时自动补轮。</small></label>
+            <label class="field">要求生成条数<input type="number" name="target_count" min="1" max="200" value="20" required><small class="result-note">最终交付必须达到该数量；不足时自动补轮。</small></label>
           </div>
           <div class="field-row wide">
             <label class="field">质量档<select name="quality_profile"><option value="strict">严格：Docker 证据 + 模型难度</option><option value="standard" selected>标准：Docker 证据，难度可未测</option><option value="static">静态：仅规则检查</option></select></label>
             <label class="field">过采样倍数<input type="number" name="oversample" min="1" max="3" step="0.1" value="1.8"><small class="result-note">每轮候选数 = 目标条数 × 倍数。</small></label>
-            <label class="field">最大补轮次数<input type="number" name="max_rounds" min="1" max="5" value="3"></label>
+            <label class="field">最大补轮次数<input type="number" name="max_rounds" min="1" max="50" value="3"></label>
           </div>
           <fieldset><legend>仓库来源</legend>
             <div class="segments">
@@ -107,7 +107,7 @@
           <label id="input-path-field" class="field"><span id="input-path-label">本地 JSONL 绝对路径</span><input name="input_path" maxlength="2048" required></label>
           <fieldset id="harbor-clean-fields" hidden disabled>
             <legend>Harbor 清洗</legend>
-            <label class="field">校验级别<select name="harbor_mode"><option value="format">格式校验</option><option value="grader">格式与 Test 评测器校验</option><option value="calibrated">格式、Test 评测器与基准模型难度</option></select></label>
+            <label class="field">校验级别<select name="harbor_mode"><option value="format">格式校验</option><option value="docker">Docker 证据门禁（NOP/ORACLE/F2P/P2P）</option><option value="grader">格式与 Test 评测器校验</option><option value="calibrated">格式、Test 评测器与基准模型难度</option></select></label>
             <label class="simple" id="harbor-trust-field" hidden><input name="trust_harbor_tasks" type="checkbox">信任任务内的环境和脚本，并允许在 Harbor Docker 沙箱中执行</label>
             <label class="simple" id="harbor-evidence-field" hidden><input name="require_test_evidence" type="checkbox" checked>只保留具备 F2P/P2P 测试级证据的任务</label>
             <fieldset id="harbor-model-fields" hidden disabled>

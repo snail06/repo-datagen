@@ -71,10 +71,18 @@ def run_pytest(workspace, outcomes, targets=()):
 
 
 def run_node(workspace, outcomes, targets, import_map):
+    env = os.environ.copy()
+    loader = "/opt/deps/node_modules/tsx/dist/loader.mjs"
+    if os.path.exists(loader):
+        env["NODE_OPTIONS"] = f"--import {loader}"
+    tsconfig = workspace / ("server/tsconfig.json" if any(target.startswith("server/") for target in targets)
+                            else "tsconfig.json")
+    if tsconfig.is_file():
+        env["TSX_TSCONFIG_PATH"] = str(tsconfig)
     try:
         observed = subprocess.run(["node", str(Path(__file__).with_name("node_test_observer.mjs")), *targets],
                                   cwd=workspace, input=json.dumps(import_map), capture_output=True,
-                                  text=True, encoding="utf-8", timeout=100)
+                                  text=True, encoding="utf-8", timeout=180, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return 2
     if observed.returncode:

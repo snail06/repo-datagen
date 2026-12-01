@@ -11,6 +11,12 @@ EXPECTED = re.compile(
     re.I)
 DIFF_MARKER = re.compile(r"(?m)^\s*(?:diff --git|@@\s|\+\+\+|---\s)")
 SHA = re.compile(r"\b[a-f0-9]{7,40}\b", re.I)
+ISSUE_REF = re.compile(r"\bISSUE-\d{6}-\d+\b", re.I)
+CODE_TOKEN = re.compile(
+    r"`[^`\n]+`"
+    r"|(?<![\w$.])(?:[A-Za-z_$][\w$]*\.)+[A-Za-z_$][\w$]*"
+    r"|\b[a-z][a-z0-9]*(?:[A-Z][A-Za-z0-9]*)+\b"
+    r"|\b[A-Z][A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*\b")
 GENERIC = {
     "index", "utils", "util", "main", "app", "test", "tests", "spec", "init", "__init__",
     "config", "settings", "types", "type", "model", "models", "client", "server", "service",
@@ -33,9 +39,11 @@ def _terms_from_sample(sample: Any) -> set[str]:
     for group in ("changed_symbols", "changed_test_symbols"):
         for names in (evidence.get(group) or {}).values():
             for name in names or []:
-                leaf = str(name).rsplit(".", 1)[-1]
-                if len(leaf) >= 4 and leaf.casefold() not in GENERIC:
-                    terms.add(leaf)
+                text = str(name)
+                leaf = text.rsplit(".", 1)[-1]
+                for candidate in (text, leaf):
+                    if len(candidate) >= 4 and candidate.casefold() not in GENERIC:
+                        terms.add(candidate)
     function = context.get("function")
     if isinstance(function, str) and len(function) >= 4 and function.casefold() not in GENERIC:
         terms.add(function)
@@ -89,3 +97,33 @@ def instruction_label(problem: str, sample: Any) -> dict[str, Any]:
     return {"status": "pass" if not assess_instruction(problem, sample, min_chars=24,
                                                        require_expected=False) else "review",
             **features}
+
+
+def sanitize_instruction(problem: str, sample: Any) -> str:
+    """Remove changed-file/symbol/test names from a static instruction.
+
+    Model-written instructions are reviewed; for the no-model fallback we keep
+    the commit subject and replace implementation identifiers so the prompt
+    does not hand the learner the answer location.
+    """
+    terms = sorted(_terms_from_sample(sample), key=len, reverse=True)
+
+    def scrub(text: str) -> str:
+        text = ISSUE_REF.sub("", text)
+        text = CODE_TOKEN.sub("相关实现", text)
+        for term in terms:
+            text = re.sub(rf"(?<![\w-]){re.escape(term)}(?![\w-])", "相关实现", text,
+                          flags=re.I)
+        text = re.sub(r"相关实现(?:\.相关实现)+", "相关实现", text)
+        return text
+
+    kept = []
+    for line in problem.splitlines():
+        if DIFF_MARKER.search(line) or "```" in line:
+            continue
+        kept.append(scrub(line))
+    text = "\n".join(kept).strip()
+    if not text:
+        lines = problem.splitlines()
+        text = scrub(lines[0] if lines else problem).strip()
+    return text

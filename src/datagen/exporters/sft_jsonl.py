@@ -72,6 +72,7 @@ class SFTJsonlExporter(Exporter):
                 yield row
 
     def export(self, samples: list[Sample], out_dir: Path) -> dict[str, Any]:
+        samples = [sample for sample in samples if sample.alive]
         explicit = any((sample.labels or {}).get("split") in ("train", "eval") for sample in samples)
         if explicit:
             train, val = [], []
