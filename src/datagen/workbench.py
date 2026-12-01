@@ -28,6 +28,7 @@ from datagen.harbor_jobs import clean_harbor, harbor_clean_config
 from datagen.reporting import write_reports
 
 ASSETS = Path(__file__).with_name("web")
+GENERATION_API = 3
 ID = re.compile(r"[a-f0-9]{32}")
 ARTIFACTS = {
     "generated.jsonl": "generated.jsonl",
@@ -63,6 +64,11 @@ def save_json(path, value):
 def describe_run(root, record):
     """Resolve display locations from the current data directory, including old runs."""
     result = {**record, "directory": str(root)}
+    config = record.get("config", {})
+    report = record.get("report") or {}
+    if (config.get("operation") == "generate" and "harbor" in config.get("outputs", [])
+        and record.get("status") == "completed" and not config.get("evidence")):
+        result["report"] = {**report, "legacy_harbor_run": True}
     if "artifacts" in record:
         result["artifacts"] = [
             {**artifact, "path": str(root / ARTIFACTS[artifact["name"]])}
@@ -162,6 +168,23 @@ def selection_config(data, target, profile="standard"):
             "allowed_routes": allowed, "rl_eligible_only": profile == "strict"}
 
 
+def check_delivery_runtime(screening_model=None):
+    docker = shutil.which("docker")
+    if not docker:
+        raise ValueError("当前缺少 Docker，无法验收正式 Harbor 训练集")
+    try:
+        info = subprocess.run([docker, "info", "--format", "{{.OSType}}"], capture_output=True,
+                              text=True, timeout=8, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Docker 服务不可连接，启动 Docker 后再提交正式 Harbor 任务") from None
+    if info.stdout.strip() != "linux":
+        raise ValueError("当前 Harbor 任务使用 Linux 镜像，请把 Docker 切换到 Linux 容器")
+    if screening_model and urlsplit(screening_model["base_url"]).hostname == "api.openai.com":
+        key = screening_model["api_key_env"]
+        if not os.environ.get(key):
+            raise ValueError(f"工作台进程未读取到模型凭据环境变量 {key}")
+
+
 def clean_request(data):
     if not isinstance(data, dict):
         raise ValueError("请求必须是 JSON 对象")
@@ -175,6 +198,10 @@ def clean_request(data):
         return clean_config(data, name.strip())
     if operation != "generate":
         raise ValueError("请选择生成或清洗")
+    if "generation_api" in data and data["generation_api"] != GENERATION_API:
+        raise ValueError("生成页面和服务版本不匹配，请重启工作台并刷新页面")
+    if data.get("generation_api") == GENERATION_API and type(data.get("target_count")) is not int:
+        raise ValueError("请输入最终交付数量")
     source = data.get("source")
     if source not in ("demo", "local", "remote"):
         raise ValueError("请选择 Git 来源")
@@ -250,10 +277,9 @@ def clean_request(data):
     if selection["target"] is not None and "harbor" in outputs:
         if evidence["mode"] != "docker":
             raise ValueError("正式 Harbor 交付需要开启 Docker 证据校验")
-        if not shutil.which("docker"):
-            raise ValueError("当前缺少 Docker，无法验收正式 Harbor 训练集")
         if profile == "strict" and not screening["enabled"]:
             raise ValueError("strict 正式交付需要模型难度筛查")
+        check_delivery_runtime(generator_model if screening["enabled"] else None)
         screening["max_tasks"] = max(screening["max_tasks"], min(200, selection["target"] * 4))
     return dict(operation="generate", name=name.strip(), source=source, location=location if source != "demo" else "",
                 ref=ref if source != "demo" else "HEAD", target=target, limit=limit,
@@ -543,7 +569,7 @@ class Runs:
             if config["operation"] == "generate":
                 path, commit = prepare_repo(root, config)
                 self.update(run_id, commit=commit)
-                from datagen.exporters.harbor_candidates import select_tasks
+                from datagen.exporters.harbor_candidates import describe_rl_exclusions, select_tasks
 
                 rounds = config.get("max_rounds", 1)
                 scan_step = min(1000, max(30, config["limit"] * 8))
@@ -623,6 +649,7 @@ class Runs:
                                      if config.get("evidence", {}).get("mode") == "docker"
                                      else "static-only"),
                     "tasks": records,
+                    "rl_exclusions": describe_rl_exclusions(records),
                     "skipped": dict(skipped),
                     "difficulty": dict(Counter(row.get("difficulty") for row in records)),
                     "routes": dict(Counter(row.get("route", "unmeasured") for row in records)),
@@ -633,7 +660,8 @@ class Runs:
                      "route": row.get("route"), "difficulty": row.get("difficulty"),
                      "rl_eligible": row.get("rl_eligible", False),
                      "rl_training": row.get("rl_training", False),
-                     "reason": row.get("selection_reason")} for row in records])
+                     "reason": row.get("selection_reason"),
+                     "rl_exclusion_reason": row.get("rl_exclusion_reason")} for row in records])
                 report["exports"]["harbor_candidates"] = summary
                 if report.get("exports", {}).get("sft_jsonl"):
                     train_rows = _read_jsonl(root / "export/sft_jsonl/train.jsonl")
@@ -774,7 +802,11 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers["Content-Length"])
             if not 0 < size <= 8192:
                 raise ValueError("请求长度无效")
-            return self.json(self.server.runs.start(clean_request(json.loads(self.rfile.read(size)))), 201)
+            request = json.loads(self.rfile.read(size))
+            if (isinstance(request, dict) and request.get("operation", "generate") == "generate"
+                and request.get("generation_api") != GENERATION_API):
+                return self.json({"error": "生成客户端版本过旧，请刷新页面或更新客户端后重新提交"}, 409)
+            return self.json(self.server.runs.start(clean_request(request)), 201)
         except (ValueError, TypeError) as exc:
             return self.json({"error": str(exc)}, 400)
 
@@ -789,7 +821,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/runs":
             return self.json(self.server.runs.list())
         if self.path == "/api/capabilities":
-            return self.json({"generation_api": 2, "harbor_runtimes": ["python", "node-native"]})
+            return self.json({"generation_api": GENERATION_API, "harbor_runtimes": ["python", "node-native"]})
         url = urlsplit(self.path)
         match = re.fullmatch(r"/api/runs/([a-f0-9]{32})(?:/(preview|files)/([\w.-]+))?", url.path)
         if match:

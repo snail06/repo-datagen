@@ -249,6 +249,12 @@ function issueGroups(run) {
 function outputProblem(run) {
   const {sft, harbor, requested, train, tasks} = outputInfo(run);
   if (run.status === "failed") return run.error || "运行失败，未形成产物。";
+  if (run.report?.legacy_harbor_run && !run.report.exports?.harbor_candidates?.num_rl) {
+    const count = run.report.exports?.harbor_candidates?.num_tasks || 0;
+    const runtime = run.report.harbor_verification?.status === "runtime_unavailable"
+      ? "当次运行环境不可用。" : "";
+    return `旧版作业只留下 ${count} 个 Harbor 候选，正式训练集 0 个。${runtime}请重启工作台后按正式交付配置重新提交。`;
+  }
   if (run.report?.delivery) {
     const shortages = Object.entries(run.report.delivery).filter(([, result]) => result.shortfall > 0)
       .map(([kind, result]) => `${kind === "sft" ? "SFT" : "Harbor"} 合格 ${result.qualified} / ${result.target}，还差 ${result.shortfall}`)
@@ -432,6 +438,14 @@ function drawResult(run) {
   const diagnostic = element("details", undefined, "diagnostics");
   diagnostic.append(element("summary", "筛选与诊断"));
   appendReasons(diagnostic, "Harbor 跳过原因", run.report?.exports?.harbor_candidates?.skipped, harborReasons);
+  appendReasons(diagnostic, "未进入 Harbor RL 训练集", run.report?.exports?.harbor_candidates?.rl_exclusions, {
+    static_only: "仅通过静态打包", difficulty_not_measured: "未启用难度筛查",
+    insufficient_trials: "有效难度试验不足", budget_exhausted: "难度筛查预算耗尽",
+    runner_unavailable: "动态运行环境不可用", missing_test_evidence: "缺少 F2P/P2P 测试证据",
+    insufficient_controls: "空解或参考解对照次数不足", instruction_quality: "题面未通过质量检查",
+    validation_split: "划入验证集", "model_route:sft_only": "基准模型全部解决，仅适合 SFT",
+    "model_route:reserve": "基准模型未完整解决，进入储备",
+  });
   appendReasons(diagnostic, "预估难度分布", run.report?.difficulties, levels);
   appendReasons(diagnostic, "样本语言", run.report?.languages);
   appendReasons(diagnostic, "提交跳过原因", run.report?.skipped_commits, commitReasons);
@@ -768,8 +782,8 @@ async function submitJob(jobForm, errorId, body) {
   try {
     if (body.operation === "generate") {
       const capabilities = await request("/api/capabilities").catch(() => null);
-      if (capabilities?.generation_api !== 2) {
-        throw new Error("当前工作台后端版本无法接收生成格式和模型参数，请重启工作台。");
+      if (capabilities?.generation_api !== 3) {
+        throw new Error("当前工作台后端不是正式交付版本，请停止旧进程、重启新版并刷新页面。");
       }
     }
     const run = await request("/api/runs", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -792,7 +806,7 @@ form.addEventListener("change", updateForm);
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const data = new FormData(form);
-  submitJob(form, "form-error", {operation: "generate", name: data.get("name"), source: data.get("source"),
+  submitJob(form, "form-error", {operation: "generate", generation_api: 3, name: data.get("name"), source: data.get("source"),
     location: data.get("location") || "", ref: data.get("ref") || "HEAD",
     target_count: Number(data.get("target_count")),
     oversample: Number(data.get("oversample") || 1.8), max_rounds: Number(data.get("max_rounds") || 3),

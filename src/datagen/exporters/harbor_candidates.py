@@ -322,6 +322,36 @@ def select_tasks(records, config):
     return records
 
 
+def describe_rl_exclusions(tasks):
+    exclusions = Counter()
+    for row in tasks:
+        if row.get("rl_training"):
+            row.pop("rl_exclusion_reason", None)
+            continue
+        evidence = row.get("evidence") or {}
+        if row.get("verification") != "docker-evidence":
+            reason = "static_only"
+        elif row.get("route") in ("keep", "unmeasured", None):
+            reason = row.get("difficulty_reason") or "difficulty_not_measured"
+        elif row["route"] != "rl":
+            reason = "model_route:" + row["route"]
+        elif (row.get("valid_difficulty_trials") or 0) < 3 or row["valid_difficulty_trials"] != row.get("pass_rate_k"):
+            reason = "insufficient_trials"
+        elif not row.get("f2p") or not row.get("p2p"):
+            reason = "missing_test_evidence"
+        elif len(evidence.get("nop") or []) < 2 or len(evidence.get("oracle") or []) < 2:
+            reason = "insufficient_controls"
+        elif (row.get("instruction_quality") or {}).get("status") != "pass":
+            reason = "instruction_quality"
+        elif row.get("split") != "train":
+            reason = "validation_split"
+        else:
+            reason = row.get("selection_reason") or "selection_quota"
+        row["rl_exclusion_reason"] = reason
+        exclusions[reason] += 1
+    return dict(exclusions)
+
+
 @register("exporter", "harbor_candidates")
 class HarborCandidates(Exporter):
     def __init__(self, ctx, runner, evidence=None, screening=None, selection=None,
@@ -462,6 +492,7 @@ class HarborCandidates(Exporter):
                           "pass_rate": measured.get("pass_rate"),
                           "pass_rate_k": measured.get("k"),
                           "valid_difficulty_trials": measured.get("valid"),
+                          "difficulty_reason": measured.get("reason"),
                           "ci_low": measured.get("ci_low"),
                           "ci_high": measured.get("ci_high"),
                           "eval_model": measured.get("model"),
@@ -513,6 +544,7 @@ class HarborCandidates(Exporter):
             "target_met": None if target is None else len(selected) >= target,
             "shortfall": None if target is None else max(0, target - len(selected)),
             "publish": self.publish,
+            "rl_exclusions": describe_rl_exclusions(tasks),
             "verification": "docker-evidence" if self.gate is not None else "static-only",
             "tasks": tasks,
             "skipped": dict(skipped),
