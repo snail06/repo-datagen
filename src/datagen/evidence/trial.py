@@ -102,7 +102,7 @@ class DockerTrialRunner:
         logs.mkdir(parents=True, exist_ok=True)
         mounts = [("-v", f"{Path(task_dir) / 'tests'}:/tests:ro"), ("-v", f"{logs}:/logs")]
         solution = Path(task_dir) / "solution"
-        if solution.is_dir():
+        if use_solution and solution.is_dir():
             mounts.append(("-v", f"{solution}:/solution:ro"))
         if patch is not None:
             mounts.append(("-v", f"{Path(patch).parent}:/cand:ro"))

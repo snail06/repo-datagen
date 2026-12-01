@@ -128,9 +128,20 @@ class TimeSplit(Processor):
         self.eval_fraction = min(0.9, max(0.05, float(eval_fraction)))
 
     def process(self, samples: list[Sample]) -> list[Sample]:
-        dated = [(sample, _parse_date((sample.source or {}).get("date")))
-                 for sample in samples if sample.alive]
-        dates = sorted(moment for _, moment in dated if moment is not None)
+        groups = {}
+        for sample in samples:
+            if not sample.alive:
+                continue
+            source = sample.source or {}
+            key = (source.get("repo_url") or source.get("repo_path") or source.get("repo") or "",
+                   source.get("commit") or sample.id)
+            groups.setdefault(key, []).append(sample)
+        dated = []
+        for key, group in groups.items():
+            moments = [_parse_date(sample.source.get("date")) for sample in group]
+            moment = max((moment for moment in moments if moment is not None), default=None)
+            dated.append((key, group, moment))
+        dates = sorted(moment for _, _, moment in dated if moment is not None)
         cutoff = self.split_date
         if cutoff is None and dates:
             recent = self.now - timedelta(days=self.recent_days)
@@ -139,16 +150,19 @@ class TimeSplit(Processor):
             else:
                 index = min(len(dates) - 1, int(len(dates) * (1 - self.eval_fraction)))
                 cutoff = dates[index]
-        for sample, moment in dated:
-            if moment is None or cutoff is None:
-                continue
-            sample.labels["split"] = "eval" if moment >= cutoff else "train"
+        assignments = {key: "eval" if cutoff and moment and moment >= cutoff else "train"
+                       for key, _, moment in dated}
         if self.split_date is None and len(dated) > 1:
-            levels = Counter(sample.labels.get("split") for sample, _ in dated)
+            levels = Counter(assignments.values())
             if levels.get("train", 0) == 0 or levels.get("eval", 0) == 0:
-                ordered = sorted(dated, key=lambda item: (item[1] or datetime.min.replace(tzinfo=timezone.utc),
-                                                          item[0].id))
+                ordered = sorted(dated, key=lambda item: (item[2] or datetime.min.replace(tzinfo=timezone.utc),
+                                                          item[0]))
                 split_at = max(1, min(len(ordered) - 1, int(len(ordered) * (1 - self.eval_fraction))))
-                for index, (sample, _) in enumerate(ordered):
-                    sample.labels["split"] = "train" if index < split_at else "eval"
+                for index, (key, _, _) in enumerate(ordered):
+                    assignments[key] = "train" if index < split_at else "eval"
+        if self.split_date is None and len(dated) == 1:
+            assignments[dated[0][0]] = "train"
+        for key, group, _ in dated:
+            for sample in group:
+                sample.labels["split"] = assignments[key]
         return samples

@@ -164,7 +164,7 @@ def write_task_toml(task: Path, sample, *, verification: str = "static-only") ->
     split = (sample.labels or {}).get("split") or "train"
     tags = [sample.kind, (sample.source or {}).get("generator", "")]
     lines = [
-        'version = "1.0"', "", "[metadata]",
+        'schema_version = "1.4"', "", "[metadata]",
         'category = "software-engineering"',
         f"tags = {json.dumps(tags, ensure_ascii=False)}",
         f"difficulty = {_toml(difficulty)}",
@@ -182,13 +182,12 @@ def write_task_toml(task: Path, sample, *, verification: str = "static-only") ->
         if measured.get("model") is not None:
             lines.append(f"eval_model = {_toml(measured['model'])}")
         lines.append(f"eval_harness = {_toml(measured.get('solver', ''))}")
-    lines += ["", "[verifier]", "timeout_sec = 120.0", 'reward = "binary"']
     if evidence.get("f2p"):
         lines.append(f"fail_to_pass = {json.dumps(evidence['f2p'], ensure_ascii=False)}")
     if evidence.get("p2p"):
         lines.append(f"pass_to_pass = {json.dumps(evidence['p2p'], ensure_ascii=False)}")
-    lines += ["", "[agent]", "timeout_sec = 300.0", "", "[environment]",
-              "build_timeout_sec = 600.0", "cpus = 2", "allow_internet = false", ""]
+    lines += ["", "[verifier]", "timeout_sec = 120.0", "", "[agent]", "timeout_sec = 300.0", "", "[environment]",
+              "build_timeout_sec = 600.0", "cpus = 2", 'network_mode = "no-network"', ""]
     write(task / "task.toml", "\n".join(lines))
 
 
@@ -269,7 +268,7 @@ def _selection_priority(record):
     order = {"rl": 0, "keep": 1, "unmeasured": 1, "sft_only": 2, "reserve": 3}
     difficulty = record.get("difficulty")
     diff_order = {"medium": 0, "hard": 1, "easy": 2, "unsolved": 3, "trivial": 4}.get(difficulty, 5)
-    return order.get(route, 4), diff_order, record["name"]
+    return order.get(route, 4), record.get("split") == "eval", diff_order, record["name"]
 
 
 def select_tasks(records, config):
@@ -430,10 +429,13 @@ class HarborCandidates(Exporter):
                           "content_sha256": task_digest(task), "guest_os": "linux", "runtime": prefix,
                           "verification": "docker-evidence" if evidence.get("status") == "verified"
                           else "static-only",
+                          "estimated_difficulty": (sample.labels.get("estimated_difficulty") or {}).get("level", "unknown"),
+                          "measured_difficulty": measured.get("level", "unmeasured"),
                           "difficulty": measured.get("level") or
                           (sample.labels.get("estimated_difficulty") or {}).get("level", "unknown"),
                           "pass_rate": measured.get("pass_rate"),
                           "pass_rate_k": measured.get("k"),
+                          "valid_difficulty_trials": measured.get("valid"),
                           "ci_low": measured.get("ci_low"),
                           "ci_high": measured.get("ci_high"),
                           "eval_model": measured.get("model"),
@@ -445,10 +447,34 @@ class HarborCandidates(Exporter):
                           "f2p": evidence.get("f2p", []), "p2p": evidence.get("p2p", []),
                           "evidence": {"nop": evidence.get("nop"), "oracle": evidence.get("oracle"),
                                        "canaries": evidence.get("canaries")}})
-        select_tasks(tasks, self.selection_config)
+        eligible = []
+        for row in tasks:
+            row["rl_training"] = False
+            if (row.get("split") == "train"
+                                  and row.get("route") == "rl" and row.get("verification") == "docker-evidence"
+                                  and (row.get("valid_difficulty_trials") or 0) >= 3
+                                  and row["valid_difficulty_trials"] == row.get("pass_rate_k")
+                                  and len(row["evidence"]["nop"] or []) >= 2
+                                  and len(row["evidence"]["oracle"] or []) >= 2
+                                  and bool(row.get("f2p")) and bool(row.get("p2p"))):
+                eligible.append(row)
+        target = self.selection_config.get("target")
+        if target is None:
+            select_tasks(tasks, self.selection_config)
+        else:
+            # Apply the delivery quota only after verification, difficulty and train split.
+            for row in tasks:
+                row["selected"] = False
+                row["selection_reason"] = "not_rl_eligible"
+            select_tasks(eligible, self.selection_config)
+        for row in eligible:
+            row["rl_training"] = row.get("selected", True)
+            if row["rl_training"]:
+                row.pop("selection_reason", None)
         summary = {
             "num_tasks": len(tasks),
-            "num_rl": sum(1 for row in tasks if row.get("route") == "rl"),
+            "num_rl": sum(row["rl_training"] for row in tasks),
+            "num_rl_eligible": len(eligible),
             "verification": "docker-evidence" if self.gate is not None else "static-only",
             "tasks": tasks,
             "skipped": dict(skipped),

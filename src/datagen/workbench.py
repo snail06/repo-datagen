@@ -36,6 +36,7 @@ ARTIFACTS = {
     "val.jsonl": "export/sft_jsonl/val.jsonl",
     "dataset_card.json": "export/sft_jsonl/dataset_card.json",
     "harbor-candidates.zip": "harbor-candidates.zip",
+    "harbor-rl-train.zip": "harbor-rl-train.zip",
     "harbor-cleaned.zip": "harbor-cleaned.zip",
     "harbor-summary.json": "export/harbor_cleaned/dataset_summary.json",
     "report.json": "report.json",
@@ -110,25 +111,30 @@ def evidence_config(data, outputs):
 
 
 def screening_config(data, outputs, generator_model):
-    enabled = bool(data.get("screen_difficulty")) and "harbor" in outputs
+    enabled = data.get("screen_difficulty") is True and "harbor" in outputs
     if enabled and not generator_model:
         raise ValueError("启用难度筛查需要填写生成模型（用于求解器）")
     k = data.get("screen_k", 3)
     if type(k) is not int or not 1 <= k <= 10:
         raise ValueError("难度采样次数须为 1 至 10")
+    if enabled and k < 3:
+        raise ValueError("难度筛查至少需要 3 次有效试验")
+    maximum = data.get("screen_max_tasks", 50)
+    if type(maximum) is not int or not 1 <= maximum <= 200:
+        raise ValueError("难度筛查任务上限须为 1 至 200")
     return {"enabled": enabled, "k": k, "solver": "llm_patch", "llm": "solver",
-            "temperature": 0.2, "min_valid": 1, "max_tasks": data.get("screen_max_tasks", 50),
+            "temperature": 0.2, "min_valid": k, "max_tasks": maximum,
             "thresholds": {"hard": 0.25, "medium": 0.75},
             "policy": {"unsolved": "reserve", "trivial": "sft_only"}}
 
 
 def selection_config(data):
-    target = data.get("selection_target")
-    if target is not None and (type(target) is not int or not 1 <= target <= 1000):
-        raise ValueError("目标任务数须为 1 至 1000")
-    module_max = data.get("module_max", 2)
-    if type(module_max) is not int or not 1 <= module_max <= 20:
-        raise ValueError("单模块上限须为 1 至 20")
+    target = data.get("target_count", data.get("selection_target"))
+    if target is not None and (type(target) is not int or not 1 <= target <= 200):
+        raise ValueError("最终交付数量须为 1 至 200")
+    module_max = data.get("module_max", target or 2)
+    if type(module_max) is not int or not 1 <= module_max <= 200:
+        raise ValueError("单模块上限须为 1 至 200")
     return {"target": target, "module_max": module_max, "operator_max": 5}
 
 
@@ -191,7 +197,15 @@ def clean_request(data):
     outputs = list(dict.fromkeys(outputs))
     evidence = evidence_config(data, outputs)
     screening = screening_config(data, outputs, generator_model)
+    if screening["enabled"] and evidence["mode"] != "docker":
+        raise ValueError("难度筛查需要开启 Docker 证据校验")
     selection = selection_config(data)
+    if selection["target"] is not None and "harbor" in outputs:
+        if evidence["mode"] != "docker" or not screening["enabled"]:
+            raise ValueError("正式 Harbor 交付需要开启 Docker 证据校验和模型难度筛查")
+        if not shutil.which("docker"):
+            raise ValueError("当前缺少 Docker，无法验收正式 Harbor 训练集")
+        screening["max_tasks"] = max(screening["max_tasks"], min(200, selection["target"] * 4))
     return dict(operation="generate", name=name.strip(), source=source, location=location if source != "demo" else "",
                 ref=ref if source != "demo" else "HEAD", limit=limit, strategies=list(dict.fromkeys(strategies)),
                 difficulty=difficulty, runner=runner, generator_model=generator_model, model_budget=model_budget,
@@ -270,14 +284,16 @@ def generation_config(root, config, path, commit):
     mutations = "mutations" in config["strategies"]
     outputs = config.get("outputs", [])
     harbor_only = outputs == ["harbor"]
-    tuning = {"limit": config["limit"], "difficulty": config["difficulty"],
+    target = config.get("selection", {}).get("target")
+    tuning = {"limit": min(200, max(config["limit"], target * 4)) if target else config["limit"],
+              "difficulty": config["difficulty"],
               "model_budget": config.get("model_budget", 20)}
     generators.append({"type": "workbench_commits", **tuning,
                        "test_cmd": test_command(config["runner"]),
                        "defer_model": True,
                        "harbor_only": harbor_only,
                        "require_fix": harbor_only,
-                       "max_per_module": 3,
+                       "max_per_module": max(3, target or 0),
                        "extra_extensions": config.get("extra_extensions", []),
                        "include_reversions": mutations, "include_commits": history})
     if mutations:
@@ -296,7 +312,8 @@ def generation_config(root, config, path, commit):
                               selection=config.get("selection", {}),
                               install=config.get("evidence", {}).get("install", "auto")))
     if "sft" in outputs:
-        exporters.append(dict(type="sft_jsonl", include_meta=True, reasoning="drop", val_ratio=0.05))
+        exporters.append(dict(type="sft_jsonl", include_meta=target is None, reasoning="drop",
+                              val_ratio=0.05, train_target=target))
     processors = [{"type": "workbench_quality", "model_budget": config.get("model_budget", 20),
                    "harbor_only": harbor_only},
                   {"type": "file_function_dedup", "max_per_file": 1},
@@ -312,6 +329,27 @@ def generation_config(root, config, path, commit):
                          "datagen.processors.workbench_quality", "datagen.processors.governance"],
                 sources=[{"type": "git", "repos": [repo]}], generators=generators, exporters=exporters,
                 processors=processors, llms=llms)
+
+
+def delivery_summary(config, report):
+    target = config.get("selection", {}).get("target")
+    if config["operation"] != "generate" or target is None:
+        return {}
+    counts = {"sft": report["exports"].get("sft_jsonl", {}).get("num_train", 0),
+              "harbor": report["exports"].get("harbor_candidates", {}).get("num_rl", 0)}
+    return {kind: {"target": target, "qualified": counts[kind],
+                   "delivered": target if counts[kind] == target else 0,
+                   "shortfall": max(0, target - counts[kind])}
+            for kind in config["outputs"]}
+
+
+def archive_harbor_tasks(output, directory, task_names):
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(task_names):
+            task = directory / name
+            for item in sorted(task.rglob("*")):
+                if item.is_file():
+                    archive.write(item, item.relative_to(directory).as_posix())
 
 
 class Runs:
@@ -412,8 +450,10 @@ class Runs:
                                                 source_head=commit)
                 harbor = report["exports"].get("harbor_candidates", {})
                 if harbor:
+                    runtime_missing = config.get("verify_harbor") and not shutil.which("docker")
                     report["harbor_verification"] = {
-                        "status": ("verified" if harbor.get("verification") == "docker-evidence"
+                        "status": "runtime_unavailable" if runtime_missing else
+                                  ("verified" if harbor.get("verification") == "docker-evidence"
                                    else "static-only") if harbor.get("num_tasks") else "no_candidates",
                         "count": harbor.get("num_tasks", 0),
                         "num_rl": harbor.get("num_rl", 0),
@@ -432,13 +472,21 @@ class Runs:
             for key, archive_name in (("harbor_candidates", "harbor-candidates.zip"), ("harbor_cleaned", "harbor-cleaned.zip")):
                 if report["exports"].get(key, {}).get("num_tasks"):
                     harbor = root / "export" / key
-                    with zipfile.ZipFile(root / archive_name, "w", zipfile.ZIP_DEFLATED) as archive:
-                        for item in sorted(harbor.rglob("*")):
-                            if item.is_file():
-                                archive.write(item, item.relative_to(harbor).as_posix())
+                    archive_harbor_tasks(root / archive_name, harbor,
+                                         [task.name for task in harbor.iterdir() if task.is_dir()])
+            harbor_report = report["exports"].get("harbor_candidates", {})
+            delivery = delivery_summary(config, report)
+            if delivery:
+                report["delivery"] = delivery
+            admitted = [task for task in harbor_report.get("tasks", []) if task.get("rl_training")]
+            if admitted and ("harbor" not in delivery or delivery["harbor"]["delivered"]):
+                harbor = root / "export" / "harbor_candidates"
+                archive_harbor_tasks(root / "harbor-rl-train.zip", harbor, [task["name"] for task in admitted])
             save_json(root / "report.json", report)
             artifacts = []
             for label, relative in ARTIFACTS.items():
+                if label in ("train.jsonl", "val.jsonl") and "sft" in delivery and not delivery["sft"]["delivered"]:
+                    continue
                 path = root / relative
                 if path.is_file():
                     size = path.stat().st_size
@@ -508,6 +556,9 @@ class Handler(BaseHTTPRequestHandler):
                 if action is None:
                     return self.json(describe_run(root, record))
                 if record["status"] == "completed" and name in ARTIFACTS:
+                    sft_delivery = (record.get("report") or {}).get("delivery", {}).get("sft")
+                    if name in ("train.jsonl", "val.jsonl") and sft_delivery and not sft_delivery["delivered"]:
+                        return self.json({"error": "本次 SFT 未达到交付数量"}, 404)
                     path = root / ARTIFACTS[name]
                     if path.is_file():
                         if action == "preview":

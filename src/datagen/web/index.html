@@ -35,7 +35,7 @@
         <form id="run-form">
           <div class="field-row wide">
             <label class="field">数据集名称<input name="name" required maxlength="80" value="pricing-demo"></label>
-            <label class="field">生成处理上限<input type="number" name="limit" min="1" max="200" value="30" required><small class="result-note">历史线按合格提交计数，合成线按候选计数。</small></label>
+            <label class="field">最终交付数量<input type="number" name="target_count" min="1" max="200" value="10" required><small class="result-note">每种所选格式的训练数量。验证集另计。</small></label>
           </div>
           <fieldset><legend>仓库来源</legend>
             <div class="segments">
@@ -65,10 +65,9 @@
             <div id="generate-evidence-fields" hidden>
               <div class="field-row">
                 <label class="field">证据重复次数<input name="evidence_trials" type="number" min="1" max="5" value="2"></label>
-                <label class="field">难度采样次数（k）<input name="screen_k" type="number" min="1" max="10" value="3"></label>
+                <label class="field">难度采样次数（k）<input name="screen_k" type="number" min="3" max="10" value="3"></label>
               </div>
               <label class="simple"><input type="checkbox" name="screen_difficulty">按目标模型采样测难度；服务不可用时标记 unmeasured 而不是丢弃</label>
-              <label class="field">目标任务数（可选）<input name="selection_target" type="number" min="1" max="1000" placeholder="留空不限制"></label>
             </div>
           </fieldset>
           <label class="field">自定义源码后缀（可选）<input name="extra_extensions" maxlength="240" placeholder=".foo,.bar"></label>

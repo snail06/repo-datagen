@@ -34,8 +34,19 @@ def test_time_split(tmp_path):
     ctx = Context(workdir=tmp_path)
     old = mutation("1")
     old.source["date"] = "2020-01-01T00:00:00+00:00"
-    new = mutation("2", function="g")
+    new = mutation("2", function="g", commit="b" * 40)
     new.source["date"] = "2030-01-01T00:00:00+00:00"
     TimeSplit(ctx, split_date="2025-01-01").process([old, new])
     assert old.labels["split"] == "train"
     assert new.labels["split"] == "eval"
+
+
+def test_time_split_keeps_same_commit_together(tmp_path):
+    items = [mutation("1"), mutation("2", function="g"), mutation("3", commit="b" * 40)]
+    for item in items:
+        item.source["date"] = "2025-01-01T00:00:00+00:00"
+    TimeSplit(Context(workdir=tmp_path)).process(items)
+    assert items[0].labels["split"] == items[1].labels["split"]
+    assert {item.labels["split"] for item in items} == {"train", "eval"}
+    TimeSplit(Context(workdir=tmp_path)).process(items[:2])
+    assert all(item.labels["split"] == "train" for item in items[:2])

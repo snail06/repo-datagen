@@ -58,7 +58,7 @@ function updateForm() {
   drawMetadata($("config-summary"), [
     ["仓库来源", sources[source.value]],
     ["生成策略", strategies.map((value) => value === "commits" ? "提交记录" : "缺陷注入").join("、") || "未选择"],
-    ["处理上限", form.elements.limit.value || "未设置"],
+    ["最终交付数量", form.elements.target_count.value || "未设置"],
     ["预估难度", levels[form.elements.difficulty.value] || "不限"],
     ["产物", outputs.map((value) => value === "sft" ? "SFT JSONL" : "Harbor 任务包").join("、") || "未选择"],
   ]);
@@ -134,7 +134,10 @@ function drawDatasets(rows) {
   updateCleanForm();
 }
 
-function status(value) {
+function status(value, run) {
+  if (value === "completed" && Object.values(run?.report?.delivery || {}).some((item) => item.shortfall)) {
+    return element("span", "未达标", "status shortfall");
+  }
   return element("span", statuses[value] || value, `status ${value}`);
 }
 
@@ -155,6 +158,7 @@ const artifactLabels = {
   "train.jsonl": ["训练集", "交给微调训练器的对话样本"],
   "val.jsonl": ["验证集", "供训练评估使用，与训练集按来源提交分组"],
   "harbor-candidates.zip": ["Harbor 候选任务包", "包含运行环境、测试、参考解和任务说明"],
+  "harbor-rl-train.zip": ["Harbor RL 训练包", "仅包含通过 Docker 证据、难度筛查及训练划分的入选任务"],
   "harbor-cleaned.zip": ["清洗后 Harbor 任务包", "包含通过本次所选校验级别的任务"],
   "generated.jsonl": ["原始候选", "用于重新清洗和追溯样本来源"],
   "cleaned.jsonl": ["清洗后样本", "保留内部结构和清洗结果，可再次清洗"],
@@ -190,7 +194,7 @@ function outputInfo(run) {
   const harbor = exports.harbor_cleaned || exports.harbor_candidates;
   const requested = run.config.input_format === "harbor" ? ["harbor"] : run.config.outputs || [];
   const last = (run.report?.funnel || run.funnel || []).at(-1);
-  return {sft, harbor, candidateTasks: exports.harbor_candidates?.num_tasks,
+  return {sft, harbor, candidateTasks: exports.harbor_candidates?.num_tasks, rlTasks: exports.harbor_candidates?.num_rl ?? 0,
     cleanedTasks: exports.harbor_cleaned?.num_tasks, requested,
     train: sft?.num_train ?? 0, validation: sft?.num_val ?? 0,
     tasks: harbor?.num_tasks ?? 0, raw: run.config.operation === "generate" ? run.report?.count ?? last?.alive : undefined,
@@ -200,16 +204,20 @@ function outputInfo(run) {
 function outputLine(run) {
   const info = outputInfo(run);
   if (run.status === "failed") return "运行失败";
+  if (run.report?.delivery) {
+    return Object.entries(run.report.delivery).map(([kind, result]) =>
+      `${kind === "sft" ? "SFT" : "Harbor"} ${result.delivered} / ${result.target} 已交付`).join(" · ");
+  }
   const values = [];
   if (info.sft || info.requested.includes("sft")) values.push(`SFT ${info.train} 条`);
-  if (info.harbor || info.requested.includes("harbor")) values.push(`Harbor ${info.tasks} 个`);
-  if (Number.isInteger(info.raw)) values.push(`候选 ${info.raw} 条`);
+  if (info.harbor || info.requested.includes("harbor")) values.push(`Harbor 正式训练 ${info.rlTasks} 个`);
   return values.join(" · ") || "无训练产物";
 }
 
 function hasTrainingOutput(run) {
-  const {train, tasks} = outputInfo(run);
-  return train > 0 || tasks > 0;
+  if (run.report?.delivery) return Object.values(run.report.delivery).some((result) => result.delivered > 0);
+  const {train, rlTasks} = outputInfo(run);
+  return train > 0 || rlTasks > 0;
 }
 
 function hasDatasetIssues(run) {
@@ -226,7 +234,7 @@ function issueGroups(run) {
   const {harbor} = outputInfo(run);
   return [
     ["Harbor 打包跳过", harbor?.skipped, harborReasons],
-    ["清洗淘汰", run.report?.drop_reasons, {
+    [run.config.operation === "generate" ? "生成质量筛选" : "清洗淘汰", run.report?.drop_reasons, {
       "dedup:exact": "相同样本重复", "harbor_grader:invalid_trial": "试验无有效结果",
       "harbor_grader:no_stable_f2p_p2p": "没有稳定的 F2P/P2P 测试",
       "harbor_grader:test_evidence_not_available": "任务包未提供测试级证据",
@@ -239,15 +247,25 @@ function issueGroups(run) {
 function outputProblem(run) {
   const {sft, harbor, requested, train, tasks} = outputInfo(run);
   if (run.status === "failed") return run.error || "运行失败，未形成产物。";
+  if (run.report?.delivery) {
+    const shortages = Object.entries(run.report.delivery).filter(([, result]) => result.shortfall > 0)
+      .map(([kind, result]) => `${kind === "sft" ? "SFT" : "Harbor"} 合格 ${result.qualified} / ${result.target}，还差 ${result.shortfall}`)
+    if (shortages.length && run.report.harbor_verification?.status === "runtime_unavailable") {
+      shortages.push("本机缺少 Docker");
+    }
+    return shortages.join("；");
+  }
   const messages = [];
   const verification = run.report?.harbor_verification;
-  if (verification?.status === "runtime_unavailable") messages.push("缺少 Harbor CLI 或 Docker，未完成动态验收");
+  if (verification?.status === "runtime_unavailable") messages.push("当前工作台没有可用的 Docker，未完成动态验收");
   if (verification?.status === "runtime_failed") messages.push("动态验收环境启动失败");
   if (verification?.status === "no_verified_tasks") messages.push("未有任务通过动态验收");
   if ((sft || requested.includes("sft")) && !train) messages.push("未生成 SFT 训练集");
   if ((harbor || requested.includes("harbor")) && !tasks) messages.push("未生成 Harbor 任务包");
   if (!sft && !harbor && !requested.length) messages.push("运行记录没有训练导出");
-  if (tasks && (!harbor.level || harbor.level === "format")) messages.push("Harbor 尚未通过动态评测");
+  if (tasks && (harbor.verification === "static-only" || harbor.level === "format" ||
+      (!harbor.level && harbor.verification !== "docker-evidence"))) messages.push("Harbor 尚未通过动态评测");
+  if (harbor?.verification === "docker-evidence" && tasks && !harbor.num_rl) messages.push("没有任务进入 RL 训练包");
   if (tasks && harbor.level === "grader") messages.push("Harbor 尚未标定基准模型难度");
   return messages.join("。");
 }
@@ -276,7 +294,8 @@ function drawList(rows, selected, page) {
       [operation, row.status === "running" && stage ? stages[stage] || stage : ""].filter(Boolean).join(" · ");
     text.append(element("strong", row.config.name),
       element("small", `${detail} · ${dateFormat.format(new Date(row.created))}`));
-    const badge = data && row.status !== "failed" ? element("span", types[type], `type-badge ${type}`) : status(row.status);
+    const badge = data && row.status !== "failed" && !outputProblem(row)
+      ? element("span", types[type], `type-badge ${type}`) : status(row.status, row);
     link.append(text, badge);
     li.append(link);
     list.append(li);
@@ -309,22 +328,9 @@ const commitReasons = {
 
 function appendDatasetIssues(body, run) {
   const message = outputProblem(run);
-  const groups = issueGroups(run);
+  if (!message) return;
   const panel = element("section", undefined, "dataset-issues");
-  panel.append(heading("数据集问题"));
-  if (message) panel.append(element("p", message, run.status === "failed" ? "error" : "issue-summary"));
-  if (!message && !groups.length) panel.append(element("p", "本次运行未记录筛选或校验异常。", "result-note"));
-  if (groups.length) {
-    const details = element("details", undefined, "diagnostics");
-    const summaries = groups.map(([title, counts]) =>
-      `${title} ${Object.values(counts).reduce((sum, value) => sum + value, 0)}`);
-    details.append(element("summary", summaries.join(" · ")));
-    for (const args of groups) appendReasons(details, ...args);
-    details.open = Boolean(message && !outputInfo(run).tasks && !outputInfo(run).train);
-    panel.append(details);
-  } else if (run.status !== "failed" && !outputInfo(run).train && !outputInfo(run).tasks) {
-    panel.append(element("p", "这条运行没有保存更详细的筛选统计。", "result-note"));
-  }
+  panel.append(element("p", message, run.status === "failed" ? "error" : "issue-summary"));
   body.append(panel);
 }
 
@@ -338,6 +344,14 @@ function appendOutputSummary(body, run) {
       element("p", description));
     cards.append(item);
   }
+  if (run.report?.delivery) {
+    for (const [kind, result] of Object.entries(run.report.delivery)) {
+      card(kind === "sft" ? "SFT 训练集" : "Harbor 训练集", `${result.delivered} / ${result.target} 已交付`,
+        result.shortfall ? "待达到目标数量" : "已达到目标数量", result.delivered > 0);
+    }
+    body.append(cards);
+    return;
+  }
   if (sft || requested.includes("sft")) {
     card("SFT JSONL", sft?.num_train ? `${sft.num_train} 条训练样本` : "未产出训练样本",
       sft?.num_val ? `另有 ${sft.num_val} 条独立验证样本` : sft?.num_train
@@ -345,7 +359,11 @@ function appendOutputSummary(body, run) {
         : "可在本次运行中查看候选或淘汰原因。",
       Boolean(sft?.num_train));
   }
-  if (harbor || requested.includes("harbor")) {
+  if (run.config.operation === "generate" && (harbor || requested.includes("harbor"))) {
+    const count = outputInfo(run).rlTasks;
+    card("Harbor 训练集", `${count} 个已交付`,
+      count ? "已通过训练准入" : "历史候选与报告可在过程文件中查看", count > 0);
+  } else if (harbor || requested.includes("harbor")) {
     if (candidateTasks && Number.isInteger(cleanedTasks)) {
       card("Harbor 任务包", `${candidateTasks} 个候选 · ${cleanedTasks} 个通过动态验收`,
         cleanedTasks ? "通过验收的任务另存为清洗后 Harbor 包" : "候选包已保存，动态验收未保留任务。",
@@ -368,7 +386,7 @@ function drawResult(run) {
     return;
   }
   $("result-title").textContent = run.config.name;
-  $("run-status").append(status(run.status));
+  $("run-status").append(status(run.status, run));
   body.append(element("p", `任务 ID · ${run.id} · ${dateFormat.format(new Date(run.created))}`, "revision"));
   if (run.commit) body.append(element("p", `Git 快照 · ${run.commit}`, "revision"));
   if (run.error) body.append(element("p", run.error, "error"));
@@ -418,7 +436,7 @@ function drawResult(run) {
     invalid_output: "返回无效，使用规则", input_skipped: "跳过发送，使用规则",
     service_error: "服务异常，使用规则",
   });
-  appendReasons(diagnostic, "淘汰原因", run.report?.drop_reasons, {
+  appendReasons(diagnostic, run.config.operation === "generate" ? "生成质量筛选原因" : "清洗淘汰原因", run.report?.drop_reasons, {
     "harbor_grader:test_evidence_not_available": "任务包未提供测试级证据",
     "harbor_grader:no_stable_f2p_p2p": "重复对照未获得稳定的 F2P/P2P 测试",
     "harbor_grader:test_manifest_mismatch": "实际测试 ID 与已封存清单不符",
@@ -462,9 +480,6 @@ function drawDataset(run) {
   const type = dataType(run);
   $("dataset-type").append(element("span", types[type], `type-badge ${type}`));
   appendOutputSummary(body, run);
-  const counts = outputInfo(run);
-  if (Number.isInteger(counts.raw)) body.append(element("p", `本次保存 ${counts.raw} 条原始候选。`, "result-note"));
-  if (Number.isInteger(counts.cleaned)) body.append(element("p", `清洗后保留 ${counts.cleaned} 条样本。`, "result-note"));
   appendDatasetIssues(body, run);
   const metadata = element("dl", undefined, "metadata");
   const input = runs.find((row) => row.id === run.config.input_id);
@@ -586,7 +601,7 @@ function appendArtifacts(body, run) {
   next.addEventListener("click", () => { if (index < rows.length - 1) { index++; showRow(); } });
   const info = outputInfo(run);
   const fileCounts = {"train.jsonl": info.sft?.num_train, "val.jsonl": info.sft?.num_val,
-    "harbor-candidates.zip": info.candidateTasks, "harbor-cleaned.zip": info.cleanedTasks,
+    "harbor-candidates.zip": info.candidateTasks, "harbor-cleaned.zip": info.cleanedTasks, "harbor-rl-train.zip": info.rlTasks,
     "generated.jsonl": info.raw, "cleaned.jsonl": info.cleaned};
   for (const artifact of run.artifacts || []) {
     const li = element("li");
@@ -641,7 +656,7 @@ function appendArtifacts(body, run) {
     top.append(label, buttons);
     li.append(top);
     if (artifact.path) li.append(locationRow(artifact.path, title));
-    const main = ["train.jsonl", "val.jsonl", "harbor-candidates.zip", "harbor-cleaned.zip"].includes(artifact.name);
+    const main = ["train.jsonl", "val.jsonl", "harbor-rl-train.zip", "harbor-cleaned.zip"].includes(artifact.name);
     (main ? primary : supporting).append(li);
   }
   body.append(heading("产物与位置"));
@@ -650,8 +665,7 @@ function appendArtifacts(body, run) {
   body.append(viewer);
   if (supporting.childElementCount) {
     const details = element("details", undefined, "supporting-artifacts");
-    details.open = !primary.childElementCount;
-    details.append(element("summary", `中间数据与报告（${supporting.childElementCount}）`), supporting);
+    details.append(element("summary", "过程文件与报告"), supporting);
     body.append(details);
   }
   if (run.directory) {
@@ -772,7 +786,7 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   const data = new FormData(form);
   submitJob(form, "form-error", {operation: "generate", name: data.get("name"), source: data.get("source"),
-    location: data.get("location") || "", ref: data.get("ref") || "HEAD", limit: Number(data.get("limit")),
+    location: data.get("location") || "", ref: data.get("ref") || "HEAD", target_count: Number(data.get("target_count")),
     strategies: data.getAll("strategies"), difficulty: data.get("difficulty"),
     outputs: data.getAll("outputs"), runner: data.get("runner"),
     verify_harbor: data.has("verify_harbor"),
@@ -780,7 +794,6 @@ form.addEventListener("submit", (event) => {
     evidence_trials: Number(data.get("evidence_trials") || 2),
     screen_difficulty: data.has("screen_difficulty"),
     screen_k: Number(data.get("screen_k") || 3),
-    selection_target: data.get("selection_target") ? Number(data.get("selection_target")) : null,
     extra_extensions: data.get("extra_extensions"),
     generator_model: data.get("generator_model"), generator_url: data.get("generator_url"),
     generator_env: data.get("generator_env"), model_budget: Number(data.get("model_budget")),
