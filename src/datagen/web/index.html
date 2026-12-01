@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dataset Workbench · 数据集工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<header class="shell">
+  <div class="top">
+    <a class="brand" href="#workbench"><span class="brand-icon" aria-hidden="true">▤</span><span class="brand-text">Dataset Studio<small>DATA WORKBENCH</small></span></a>
+    <nav class="top-nav" aria-label="工作台导航">
+      <a class="nav-item" data-page="workbench" href="#workbench"><span aria-hidden="true">◈</span> 生成工作台</a>
+      <a class="nav-item" data-page="history" href="#history"><span aria-hidden="true">◷</span> 运行历史 <span id="active-count" class="nav-count" hidden></span></a>
+      <a class="nav-item" data-page="datasets" href="#datasets"><span aria-hidden="true">▧</span> 数据与产物</a>
+    </nav>
+    <span id="connection" class="environment"><i></i><span>本地工作区</span></span>
+  </div>
+</header>
+<main class="page">
+  <p id="sync-error" class="error" role="status" hidden></p>
+  <section id="page-workbench">
+    <header class="hero">
+      <div class="hero-copy"><h1>生成工作台</h1><p>从 Git 仓库提取代码任务，或清洗已有的数据集版本。</p></div>
+    </header>
+    <div class="workspace">
+      <section class="panel form-panel" aria-label="配置任务">
+        <div class="job-tabs" aria-label="任务类型">
+          <button id="show-generate" class="quiet-button" type="button" aria-pressed="true">生成数据集</button>
+          <button id="show-clean-jsonl" class="quiet-button" type="button" aria-pressed="false">清洗 JSONL</button>
+          <button id="show-clean-harbor" class="quiet-button" type="button" aria-pressed="false">清洗 Harbor</button>
+        </div>
+        <form id="run-form">
+          <div class="field-row wide">
+            <label class="field">数据集名称<input name="name" required maxlength="80" value="pricing-demo"></label>
+            <label class="field">生成处理上限<input type="number" name="limit" min="1" max="200" value="30" required><small class="result-note">历史线按合格提交计数，合成线按候选计数。</small></label>
+          </div>
+          <fieldset><legend>仓库来源</legend>
+            <div class="segments">
+              <label><input type="radio" name="source" value="demo" checked><span>内置示例</span></label>
+              <label><input type="radio" name="source" value="local"><span>本地 Git</span></label>
+              <label><input type="radio" name="source" value="remote"><span>远程 Git</span></label>
+            </div>
+          </fieldset>
+          <label id="location-field" class="field" hidden><span id="location-label">仓库路径</span><input name="location" maxlength="2048"></label>
+          <div class="field-row">
+            <label class="field">Git ref<input name="ref" value="HEAD" maxlength="180" disabled required></label>
+            <label class="field">预估难度<select name="difficulty"><option value="any">不限</option><option value="easy">入门</option><option value="medium">中等</option><option value="hard">高难</option></select><small class="result-note">历史任务按补丁规模估计，合成任务按函数结构估计。</small></label>
+          </div>
+          <fieldset><legend>生成策略</legend>
+            <div class="option-grid">
+              <label class="option"><input type="checkbox" name="strategies" value="commits" checked><span><strong>提交记录</strong><small>从 JS、TS、Rust、Go、Python 等源码变更提取任务</small></span></label>
+              <label class="option"><input type="checkbox" name="strategies" value="mutations" checked><span><strong>缺陷注入</strong><small>历史回归和入门、中等档的局部计算变异</small></span></label>
+            </div>
+          </fieldset>
+          <fieldset><legend>生成格式</legend>
+            <div class="option-grid">
+              <label class="option"><input type="checkbox" name="outputs" value="sft" checked><span><strong>SFT JSONL</strong><small>对话格式训练数据</small></span></label>
+              <label class="option"><input type="checkbox" name="outputs" value="harbor"><span><strong>Harbor 任务包</strong><small>包含环境、参考解和测试的任务目录</small></span></label>
+            </div>
+            <label id="generate-runner-field" class="field" hidden>Harbor Python 测试运行器<select name="runner"><option>unittest</option><option>pytest</option></select></label>
+            <label id="generate-verify-field" class="simple" hidden><input type="checkbox" name="verify_harbor">信任此仓库，打包后用 Harbor Docker 动态验收</label>
+          </fieldset>
+          <label class="field">自定义源码后缀（可选）<input name="extra_extensions" maxlength="240" placeholder=".foo,.bar"></label>
+          <details>
+            <summary>生成模型（可选）</summary>
+            <label class="field">模型 ID<input name="generator_model" maxlength="160" placeholder="留空使用本地规则"></label>
+            <label class="field">OpenAI 兼容 Base URL<input name="generator_url" maxlength="500" placeholder="留空使用 OpenAI"></label>
+            <div class="field-row">
+              <label class="field">密钥环境变量名<input name="generator_env" maxlength="120" value="OPENAI_API_KEY"></label>
+              <label class="field">模型质量环节调用上限<input name="model_budget" type="number" min="1" max="100" value="20" required></label>
+            </div>
+            <label class="simple"><input name="allow_generator_input" type="checkbox">允许向所选服务发送提交说明、补丁片段或变异线索</label>
+          </details>
+          <div class="form-foot"><p>保存原始候选，并导出所勾选的格式。</p><button class="primary" type="submit">开始生成 <span aria-hidden="true">→</span></button></div>
+          <p id="form-error" class="error" role="alert" hidden></p>
+        </form>
+        <form id="clean-form" hidden>
+          <input type="hidden" name="input_format" value="jsonl">
+          <div class="field-row">
+            <label class="field">清洗结果名称<input name="name" required maxlength="80" value="pricing-clean"></label>
+            <label class="field">输入数据集<select name="input_id" id="input-dataset"><option value="">本地 JSONL 文件</option></select></label>
+          </div>
+          <label id="input-path-field" class="field"><span id="input-path-label">本地 JSONL 绝对路径</span><input name="input_path" maxlength="2048" required></label>
+          <fieldset id="harbor-clean-fields" hidden disabled>
+            <legend>Harbor 清洗</legend>
+            <label class="field">校验级别<select name="harbor_mode"><option value="format">格式校验</option><option value="grader">格式与 Test 评测器校验</option><option value="calibrated">格式、Test 评测器与基准模型难度</option></select></label>
+            <label class="simple" id="harbor-trust-field" hidden><input name="trust_harbor_tasks" type="checkbox">信任任务内的环境和脚本，并允许在 Harbor Docker 沙箱中执行</label>
+            <label class="simple" id="harbor-evidence-field" hidden><input name="require_test_evidence" type="checkbox" checked>只保留具备 F2P/P2P 测试级证据的任务</label>
+            <fieldset id="harbor-model-fields" hidden disabled>
+              <legend>基准模型</legend>
+              <div class="field-row">
+                <label class="field">Harbor Agent<input name="harbor_agent" placeholder="例如 mini-swe-agent" maxlength="80" required></label>
+                <label class="field">模型 ID<input name="harbor_model" placeholder="provider/model" maxlength="160" required></label>
+              </div>
+              <div class="field-row">
+                <label class="field">通过率下限<input name="harbor_min_rate" type="number" min="0" max="1" step=".01" value=".2" required></label>
+                <label class="field">通过率上限<input name="harbor_max_rate" type="number" min="0" max="1" step=".01" value=".8" required></label>
+              </div>
+              <label class="field">每任务有效试验次数<input name="harbor_attempts" type="number" min="3" max="20" value="5" required></label>
+            </fieldset>
+          </fieldset>
+          <fieldset id="jsonl-clean-fields">
+          <legend>JSONL 清洗</legend>
+          <div class="field-row">
+            <label class="field">清洗配方<select name="recipe"><option value="rules">规则清洗</option><option value="calibrated">严格清洗（使用目标模型试验与复核证据）</option></select></label>
+            <label class="field">留出评测集 JSONL（可选）<input name="benchmark_path" maxlength="2048" placeholder="绝对路径，用于重叠检查"></label>
+          </div>
+          <fieldset id="calibration-fields" hidden>
+            <legend>难度与判分证据</legend>
+            <label class="field">校准证据 JSONL 绝对路径<input name="evidence_path" maxlength="2048"></label>
+            <label class="field">目标基线模型 ID<input name="baseline" maxlength="160"></label>
+            <div class="field-row">
+              <label class="field">通过率下限<input name="min_rate" type="number" min="0" max="1" step=".01" value=".2"></label>
+              <label class="field">通过率上限<input name="max_rate" type="number" min="0" max="1" step=".01" value=".8"></label>
+            </div>
+            <label class="field">最少有效试验次数<input name="min_attempts" type="number" min="3" max="100" value="5"></label>
+          </fieldset>
+          <label class="simple"><input name="near_dedup" type="checkbox">MinHash 近重复过滤（需安装 datasketch）</label>
+          <details>
+            <summary>模型质量评审（可选）</summary>
+            <label class="field">评审模型 ID<input name="judge_model" maxlength="160" placeholder="留空则跳过"></label>
+            <label class="field">OpenAI 兼容 Base URL<input name="judge_url" maxlength="500" placeholder="留空使用 OpenAI"></label>
+            <label class="field">密钥环境变量名<input name="judge_env" maxlength="120" value="OPENAI_API_KEY"></label>
+            <label class="simple"><input name="allow_model_input" type="checkbox">允许向所选服务发送待评审的题面、代码与参考答案</label>
+          </details>
+          </fieldset>
+          <div class="form-foot"><p>原始数据集会保留，可用不同配方多次清洗。</p><button class="primary" type="submit">开始清洗 <span aria-hidden="true">→</span></button></div>
+          <p id="clean-error" class="error" role="alert" hidden></p>
+        </form>
+      </section>
+      <aside class="guide">
+        <section class="panel guide-panel" id="generate-guide">
+          <h2>本次生成</h2>
+          <dl id="config-summary" class="metadata"></dl>
+        </section>
+        <section class="panel guide-panel" id="clean-guide" hidden>
+          <h2>本次清洗</h2>
+          <dl id="clean-summary" class="metadata"></dl>
+          <p class="guide-note">清洗生成新的数据版本，原始输入可用于下一次清洗。</p>
+        </section>
+        <section class="panel guide-panel">
+          <h2>数据从哪里来</h2>
+          <ol class="pipeline-steps">
+            <li><strong>固定 Git 快照</strong><p>解析分支、标签或提交，记录完整提交 SHA。</p></li>
+            <li><strong>构造原始候选</strong><p>从提交提取修改前源码与参考补丁，或生成历史回归和合成缺陷。可用模型辅助题面。</p></li>
+            <li><strong>按所选格式导出</strong><p>SFT 导出对话样本；Harbor 为有适配运行环境和测试的候选打包。</p></li>
+            <li><strong>按需独立清洗</strong><p>JSONL 做规则过滤和去重；Harbor 检查格式、评测器与基准模型通过率。</p></li>
+          </ol>
+        </section>
+      </aside>
+    </div>
+  </section>
+  <section id="page-history" hidden>
+    <header class="page-heading"><div><h1>运行历史</h1><p>查看任务状态、处理阶段和淘汰原因。</p></div>
+      <button id="refresh" type="button" class="quiet-button">刷新记录</button></header>
+    <div id="history-stats" class="summary-grid" aria-label="运行统计"></div>
+    <div class="split">
+      <section class="panel">
+        <header class="panel-head"><h2>任务列表</h2><span id="run-count" class="muted"></span></header>
+        <div class="toolbar"><input id="run-search" type="search" aria-label="搜索任务" placeholder="搜索任务名称或 ID">
+          <select id="run-filter" aria-label="按状态筛选"><option value="">全部状态</option><option value="running">处理中</option><option value="queued">排队中</option><option value="completed">已完成</option><option value="failed">失败</option></select></div>
+        <div id="run-list"></div>
+      </section>
+      <section class="panel" id="run-detail">
+        <header class="panel-head"><h2 id="result-title">任务详情</h2><span id="run-status"></span></header>
+        <div id="result-body"></div>
+      </section>
+    </div>
+  </section>
+  <section id="page-datasets" hidden>
+    <header class="page-heading"><div><h1>数据与产物</h1><p>按运行查看产量和问题，点击数据集预览内容。</p></div></header>
+    <div id="dataset-stats" class="summary-grid" aria-label="数据集统计"></div>
+    <div class="split">
+      <section class="panel">
+        <header class="panel-head"><h2>产出记录</h2><span id="dataset-count" class="muted"></span></header>
+        <div class="toolbar"><input id="dataset-search" type="search" aria-label="搜索数据集" placeholder="搜索数据集名称或 ID">
+          <select id="dataset-filter" aria-label="筛选产出记录"><option value="">全部记录</option><option value="has-output">有训练产物</option><option value="has-issues">有问题</option><option value="raw">生成任务</option><option value="clean">清洗任务</option></select></div>
+        <div id="dataset-list"></div>
+      </section>
+      <section class="panel" id="dataset-detail">
+        <header class="panel-head"><h2 id="dataset-title">数据集详情</h2><span id="dataset-type"></span></header>
+        <div id="dataset-body"></div>
+      </section>
+    </div>
+  </section>
+</main>
+</body>
+</html>

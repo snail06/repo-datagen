@@ -1,0 +1,29 @@
+[project]
+name = "repo-datagen"
+version = "0.1.0"
+description = "从代码仓库生成并清洗训练数据集（SFT JSONL / Harbor 任务集 / 蒸馏数据）"
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0",
+  "pydriller>=2.6",
+  "datasketch>=1.6",
+  "openai>=1.40",
+]
+
+[project.optional-dependencies]
+math = ["math-verify", "sympy"]
+dev = ["pytest"]
+
+[project.scripts]
+datagen = "datagen.cli:main"
+datagen-workbench = "datagen.workbench:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+datagen = ["web/*.html", "web/*.css", "web/*.js", "exporters/*.mjs"]

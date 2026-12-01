@@ -1,0 +1,52 @@
+# 示例 2：蒸馏数据。仓库样本作为题目，教师模型作答，验证器做拒绝采样
+name: distill_code
+output_dir: outputs
+
+llms:
+  teacher:                       # 自部署教师（vLLM / SGLang），可返回 logprobs
+    model: Qwen/Qwen3-235B-A22B
+    base_url: http://teacher-host:8000/v1
+    api_key_env: TEACHER_API_KEY
+  judge:
+    model: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+
+sandbox:
+  enabled: true                  # 有 tests 验证器的样本需要沙箱执行
+  network: none
+  cpus: "2"
+  memory: 4g
+
+sources:
+  - type: git
+    repos:
+      - url: https://github.com/your-org/your-repo.git
+        ref: main
+        test_cmd: "pip install -e . -q && pytest -x -q"
+
+generators:
+  - type: commit_history
+    tasks: [code_edit, commit_message]
+
+processors:
+  - type: length_filter
+  - type: secret_filter
+  - type: exact_dedup
+  - type: minhash_dedup
+  - type: teacher_sampling
+    llm: teacher
+    n: 4                         # 每题采样 4 个回答
+    temperature: 0.7
+    max_keep: 1
+    keep_rejected: true          # 同时产出 DPO 偏好对
+    store_logprobs: false        # 做 logit 蒸馏时打开（需自部署教师）
+  - type: llm_judge              # 无验证器的样本（如 commit_message）靠评判过滤
+    llm: judge
+    threshold: 3.5
+
+exporters:
+  - type: sft_jsonl
+    format: messages
+    reasoning: field             # 保留思维链：field / think_tags / drop
+  - type: sft_jsonl
+    format: preference

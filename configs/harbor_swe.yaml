@@ -1,0 +1,51 @@
+# 示例 3：生成 Harbor 任务集（提交记录 + bug 注入），含格式、判分、难度校验
+name: harbor_swe
+output_dir: outputs
+
+llms:
+  generator:
+    model: gpt-4o
+    api_key_env: OPENAI_API_KEY
+
+sandbox:
+  enabled: true
+  network: none
+
+sources:
+  - type: git
+    repos:
+      - url: https://github.com/your-org/your-repo.git
+        ref: main
+        test_cmd: "pytest -x -q"
+
+generators:
+  - type: commit_history
+    tasks: [code_edit]
+    require_tests: true          # 只要同时修改了测试的 commit
+  - type: bug_injection
+    llm: generator
+    max_per_repo: 100
+
+processors:
+  - type: length_filter
+  - type: secret_filter
+  - type: exact_dedup
+  - type: harbor_format_check    # 静态格式校验 + 指令泄露检查
+  - type: grading_check          # 空解失败 / 正解通过 / flaky 检测
+    image: python:3.11-slim
+    setup_cmd: "pip install -e . -q"
+    repeats: 3
+  - type: agent_calibration      # 多 Agent 多次运行求通过率（命令模板按 Harbor 版本调整）
+    attempts: 4
+    agents:
+      - {name: small, agent: terminus-2, model: openai/gpt-4o-mini}
+      - {name: large, agent: terminus-2, model: openai/gpt-4o}
+  - type: difficulty_filter
+    key: agent_pass_rate
+    min_rate: 0.0
+    max_rate: 0.95
+
+exporters:
+  - type: harbor
+    base_image: python:3.11-slim
+    setup_cmd: "pip install -e . -q"

@@ -1,0 +1,167 @@
+# repo-datagen
+
+## 本地数据集工作台
+
+需要 Python 3.11+、Git 和 PyYAML。在 PowerShell 中进入本项目后运行：
+
+```powershell
+python -m pip install PyYAML
+$env:PYTHONPATH = "src"
+python -m datagen.workbench
+```
+
+完整安装本项目后也可运行 `datagen-workbench`。打开 [本地工作台](http://127.0.0.1:8765)，先「生成数据集」，再单独发起「清洗数据集」。默认路径为启动目录下的 `workbench-runs/<运行 ID>/`，可通过 `--data-dir` 修改。
+
+界面分为「生成工作台」「运行历史」「数据与产物」。生成、清洗 JSONL、清洗 Harbor 都从生成工作台发起；清洗页面按输入格式列出可用数据集。在工作台提交任务后自动进入运行历史。数据与产物按运行展示 SFT 条数、Harbor 任务数、筛选原因和待完成的验收，零产出和失败记录也可查看。点击文件名可预览 JSONL 前十条，或在 Harbor ZIP 中选择一个任务查看说明。每个文件提供下载和可复制的本机路径，运行目录、原始候选和报告可展开查看。
+
+工作台的生成与清洗是两个独立作业。生成基于固定的 Git 快照，用提交记录和缺陷注入策略构造候选，保存 `generated.jsonl` 并导出勾选的格式。直接导出的 SFT 适合先查看样本；发布训练版本前，可从候选再发起 JSONL 清洗。Harbor 任务包也可独立清洗，逐级校验目录结构、评测器和基准模型通过率。清洗写入新的运行目录，并记录来源版本。
+
+### 工作台的数据流与质量边界
+
+| 步骤 | 操作与结果 |
+| --- | --- |
+| 生成 | 冻结 Git SHA → 提取完整支持的源码变更或构造缺陷 → 估算难度 → 保存原始候选。提交回放覆盖 JS/TS（含 JSX/TSX）、Rust、Go、Python、Java、C/C++ 等源码，以及受支持的文本依赖配置。相同来源、提交、策略、题面与答案产生稳定样本 ID。 |
+| 清洗 | 读取指定版本 → 校验输入、长度、疑似密钥、语法与补丁 → 按配方核查外部校准证据 → 去重、可选去污染及模型评审 → 输出独立清洗版本与淘汰原因。重新清洗时重新计算本次评审标签，上一版结论可从来源版本追溯。 |
+| 导出 | SFT 输出对话 JSONL。Linux Harbor 候选输出任务包、来源样本 ID 与文件内容摘要。包内判分脚本记录实际执行的测试模块，零收集或遗漏指定模块时不会生成有效奖励。 |
+
+测试模块覆盖是最低要求。单个模块中某条关键断言被跳过仍可能漏检；发布为训练环境前，还需要按测试 ID 验证 F2P/P2P、运行正负对照并完成目标系统原生试跑。跨平台验收见 [Harbor 试点方案](HARBOR-PILOT.md)。
+
+- **提交记录生成**读取固定 Git 提交，分离源码、测试和常见项目配置，保存变更前上下文和完整源码补丁。支持同一提交中的文本源码新增和删除，但要求至少涉及一个已有源码文件。Python 使用 AST 排除纯格式、注释和文档字符串变更，其他语言使用 Git 文本变更和静态测试线索。工作台报告会显示语言和跳过提交的原因。未内置的语言可在「自定义源码后缀」输入，例如 `.foo,.bar`。测试线索尚未经过运行验证。
+- **合成缺陷生成**当前使用 Python AST，优先使用能静态关联现有测试的函数，并接受有 docstring 的函数。支持比较边界、算术运算符、整数偏移。每个函数最多选一个局部计算变异，参考补丁由原始源码反向构造。入门和中等档可选，难度来自函数结构。其他语言可从提交记录生成 SFT 和历史回归候选；工作台 Harbor 候选包仍使用 Linux Python 运行环境。
+- **生成质量准入**先保存原始候选，再检查长度、密钥、Python 语法、补丁可应用性和基线补丁去重。Harbor 单选时，Node 候选还要通过依赖快照预检。配置生成模型后，模型撰写题面，另一次调用独立复核题面的清晰度、证据一致性、训练价值和答案泄露，必要时修订一次并复评。默认预算 20 次请求，覆盖初稿、复核和修订。模型模式下，未通过复核、超预算或服务异常的样本不会导出。未配置模型时只进行静态准入。Git 参考补丁保持原样。
+- **生成模型配置**位于「生成工作台 → 生成模型（可选）」。填写模型 ID、OpenAI 兼容 Base URL 和密钥环境变量名，并允许发送必要的仓库片段。模型作用于题面，原始候选写入 `generated.jsonl`，模型请求次数、准入结果和淘汰原因写入 `report.json`。勾选生成后的 Harbor 动态验收可另产出 `harbor-cleaned.zip`；没有 CLI 或 Docker 时只保留候选包，并在报告注明。
+- **清洗**可以选择历史生成或清洗成果，也可以输入本机 JSONL 绝对路径。外部文件支持 `messages` 对话或 `problem` / `reference` 样本。原始输入保持原样。规则配方执行长度、疑似密钥、Python 语法、补丁应用和精确去重，支持额外开启 MinHash 和留出评测集重叠检查。产生 `cleaned.jsonl`、`dropped.jsonl`、报告和所选导出。相同任务的历史修复与回归变体可能被去重。如果保留两类任务，建议组合不同来源的提交或分别检查去重后的类型分布。
+- **模型质量评审**使用 OpenAI 兼容 Chat Completions 接口，核查题面清晰性、参考答案正确性和训练价值。填入模型 ID、兼容 Base URL、密钥环境变量名，并确认代码出站。该功能需要安装 `openai`。基础规则通过后才会发送题面、上下文与参考答案。每个维度至少 4 分才能保留。
+- **生成格式**可单选 SFT、单选 Harbor 或同时选择。直接生成 SFT 时，`train.jsonl` 是训练文件；规则清洗后按独立提交分组另产出 `val.jsonl`。原始候选、清洗后样本、淘汰记录和报告用于追溯。Harbor 生成产物是 `harbor-candidates.zip`，内含 `task.toml`、任务说明、环境、测试和参考解，初始状态为 `static-only`。
+- **Harbor 运行环境**支持 Python 和有限的 Node 路线。Node 只打包能用原生 `node:test` 执行、且通过相对导入覆盖变更源码的 JS/TS 行为测试。对无扩展名导入，只有在 Git 快照中找到唯一目标时才封存解析映射。快照只包含所需源码，不使用工作树的 `node_modules`、忽略的锁文件或机器上的缓存。需要 React/TSX、外部依赖、路径别名、源码文本断言或浏览器的任务不会自动进入这条路线。正式训练前需在 Harbor Docker 中通过 Oracle/NOP 和 F2P/P2P 动态验收。
+- **Harbor 清洗**接受工作台内的 Harbor ZIP、本地 ZIP 或本地任务目录。格式检查核对目录结构和 TOML。评测器校验通过 Harbor Docker 对同一任务分别进行两次 Oracle 和 NOP 试验，要求参考解全过、空解全败。难度校验在此基础上使用指定 Harbor Agent 和基准模型多次试跑，按有效二值奖励计算通过率，默认保留 20%–80%。动态阶段需要 `harbor` 和 `docker` 在工作台进程的 PATH 中，基准模型凭据由所选 Harbor Agent 的环境配置提供。清洗产物为 `harbor-cleaned.zip` 和 `harbor-summary.json`，汇总会注明实际完成的校验级别。 [Harbor 原生任务格式](https://docs.harborframework.com/tasks/overview) · [运行 Harbor 作业](https://docs.harborframework.com/jobs/run-a-job)
+
+对标 Repo2RLEnv 的路线差异、测试级验收门槛和横向比较方法见 [Repo2RLEnv 对照与验收标准](REPO2RLENV-COMPARISON.md)。
+
+### 严格清洗的校准证据
+
+严格配方参考 DaisyRose 对目标模型的失败模式、适中的通过率、多步任务和判分质量的筛选。规则检查后，要求每个样本有外部评测和人工复核记录。用独立的 Harbor 或评测工具实际运行基线并复核，按样本生成一行 JSON。把样本 ID 和生成报告的 SHA-256 填入对应字段。 [DaisyRose 数据构建流程](https://www.radixark.com/blog/daisyrose-27b)
+
+```json
+{"sample_id":"原始样本的 ID","dataset_sha256":"输入数据集的 SHA-256","model":"基线模型 ID","evaluation_id":"可追溯的评测运行 ID","attempts":["fail","pass","fail","pass","fail","infra_error"],"target_failure":"模型遗漏折扣阈值的等号边界","dependent_steps":["更新分档配置","修订边界判断并验证订单总额"],"oracle_pass":true,"empty_fails":true,"grader_reviewed":true}
+```
+
+严格配方默认要求至少 5 次有效试验，通过率在 20%–80%（含边界），且有通过和失败结果。`infra_error` 单独统计。判分复核通过时才填 `grader_reviewed: true`。复核需确认测试能区分未修复与正确修复，并检查未完成任务也得满分的情况。严格配方接受并筛选已收集的证据，不会替代外部评测和人工复核。对于重新清洗的派生版本，请按该输入文件的 SHA-256 提供证据。
+
+实施路线见 [平台实施方案](PLATFORM-DESIGN.md)。
+
+从本地或远程 git 仓库生成、清洗训练数据的平台框架。两条输出线：
+
+- **SFT 线**：输出 JSONL（messages / alpaca / preference），可直接用于 LLaMA-Factory、TRL、ms-swift 等。
+- **Harbor 线**：输出 Harbor 任务目录（指令、环境、测试、参考解答），用于 Agent 评测、可验证奖励 RL、拒绝采样产出轨迹。
+
+蒸馏不是第三条线，而是插在流水线中间的一个处理阶段（`teacher_sampling`），产物仍走 SFT 线导出。
+
+## 一、能否直接用这个平台获取蒸馏数据
+
+可以，而且很合适。区别在于蒸馏的类型：
+
+| 蒸馏方式 | 需要的数据 | 平台支持情况 |
+| --- | --- | --- |
+| 数据蒸馏（黑盒，最常用） | 题目 + 教师回答（可含思维链） | 直接支持：`teacher_sampling` + 验证器拒绝采样 + `sft_jsonl` 导出 |
+| 推理蒸馏 | 题目 + 教师长思维链 + 正确答案 | 直接支持：保留 `reasoning_content`，可导出为字段或 `<think>` 标签 |
+| 偏好蒸馏（DPO） | 同一题目的通过 / 未通过回答对 | 直接支持：`keep_rejected: true` + `format: preference` |
+| Agent 轨迹蒸馏 | 教师 Agent 在环境中的多轮轨迹 | 支持：Harbor 任务做环境，`agent_calibration` 的通过轨迹回流（需按 Harbor 版本补全轨迹解析） |
+| logit 蒸馏（白盒） | 教师 top-k logprobs | 部分支持：自部署教师可存 top-k logprobs；要求师生 tokenizer 一致，且只能覆盖 top-k |
+| 在线 / on-policy 蒸馏 | 训练时实时调用教师 | 不在平台范围：平台只提供题目和环境，蒸馏发生在训练框架内 |
+
+平台对蒸馏的价值主要有三点：
+
+1. **题目来源**：仓库生成的问题贴近真实业务，比通用指令集更有针对性。
+2. **质量保证**：有测试或答案的样本用验证器做拒绝采样，只保留正确回答，这是蒸馏数据质量的关键。
+3. **难度信息**：教师采样的通过率（`teacher_pass_rate`）可直接当难度标签，用于课程学习或筛掉过易样本。
+
+需要注意的事项：
+
+- **合规**：许多商用模型的使用条款限制用其输出训练竞争模型，选教师前请确认许可；开源教师也要看许可证。
+- **成本**：教师采样 n 次 × 样本数是主要开销，务必把便宜的清洗和去重放在蒸馏之前（配置里已按此顺序排列）。
+- **分布一致**：训练时的 prompt 必须与采样时一致，因此教师采样和导出共用 `prompts.py`。
+- **思维链格式**：不同学生模型的思维链模板不同（`<think>` 标签或独立字段），导出时用 `reasoning` 参数切换。
+
+## 二、总体架构
+
+```
+Source(仓库快照) ─► Generator(生成策略) ─► 统一中间样本 Sample
+                                             │
+                    Processor 链（按“便宜在前、昂贵在后”排列）
+   基础清洗 → 去重/去污染 → [teacher_sampling 蒸馏] → 质量评估
+   [Harbor] 格式校验 → 判分校验 → 难度标定 → 难度筛选
+                                             │
+                     Exporter ─► SFT JSONL / 偏好 JSONL / Harbor 任务目录
+```
+
+五类插件通过 `@register(kind, name)` 注册，流水线完全由 YAML 配置描述。清洗、校验、蒸馏都实现为 `Processor`：输入一批样本，淘汰的样本打上 `dropped="阶段:原因"`，不直接删除。因此每次运行都会得到完整的漏斗统计和淘汰原因分布（`report.json`、`dropped.jsonl`）。
+
+## 三、代码结构
+
+```
+repo-datagen/
+├── pyproject.toml
+├── configs/
+│   ├── sft_commits.yaml        # 提交记录 → SFT（无需 LLM，可直接跑）
+│   ├── distill.yaml            # 蒸馏：教师采样 + 拒绝采样 + 偏好对
+│   └── harbor_swe.yaml         # Harbor 任务集：生成 + 格式/判分/难度校验
+├── src/datagen/
+│   ├── cli.py                  # datagen run / plugins / validate-harbor
+│   ├── plugins.py              # 导入即注册所有内置插件
+│   ├── prompts.py              # 按样本类型构造对话（采样与导出共用）
+│   ├── core/
+│   │   ├── schema.py           # RepoSnapshot / Sample / Trajectory / VerifyResult
+│   │   ├── registry.py         # 插件注册与构建
+│   │   ├── base.py             # Source / Generator / Processor / Exporter / Verifier 基类
+│   │   ├── context.py          # 共享 LLM 客户端、沙箱、验证器
+│   │   ├── pipeline.py         # 编排、checkpoint 断点续跑、漏斗统计
+│   │   └── utils.py
+│   ├── llm/client.py           # OpenAI 兼容客户端（vLLM/SGLang/商用 API），磁盘缓存
+│   ├── sources/git_repo.py     # 本地/远程仓库、固定 commit、仓库画像
+│   ├── generators/
+│   │   ├── commit_history.py   # 提交记录 → code_edit / commit_message
+│   │   └── bug_injection.py    # LLM 注入 bug → bug_fix（SWE-smith 思路）
+│   ├── processors/
+│   │   ├── basic.py            # 长度、密钥/PII、语法检查
+│   │   ├── dedup.py            # 精确去重、MinHash 去重、基准去污染
+│   │   ├── quality.py          # LLM-as-judge
+│   │   ├── distill.py          # 教师采样 + 拒绝采样（蒸馏核心）
+│   │   └── harbor_checks.py    # 格式校验、判分校验、Agent 难度标定、难度筛选
+│   ├── verifiers/tests.py      # tests（沙箱执行）、exact_match、math
+│   ├── sandbox/
+│   │   ├── docker.py           # 资源和网络受限的 Docker 沙箱
+│   │   └── workspace.py        # 按样本准备干净工作目录
+│   └── exporters/
+│       ├── sft_jsonl.py        # messages / alpaca / preference + dataset_card
+│       └── harbor.py           # Harbor 任务渲染与校验（版本适配集中在此）
+└── tests/                      # 冒烟测试与蒸馏流程测试
+```
+
+## 四、快速开始
+
+```bash
+pip install -e ".[dev]"
+datagen plugins                         # 查看已注册插件
+datagen run configs/sft_commits.yaml    # 在当前仓库上跑一遍
+pytest -q
+```
+
+输出位于 `outputs/<name>/`：`checkpoints/`（每阶段中间结果，重跑时自动续跑，`--no-resume` 可从头开始）、`export/`（最终数据集）、`report.json`（漏斗和淘汰原因）、`dropped.jsonl`。
+
+在 pallets/itsdangerous 仓库上实测：300 个 commit 生成 600 条样本，去重后剩 596 条，耗时约 2 秒（不含克隆）。
+
+## 五、扩展方式
+
+- **新生成策略**：继承 `Generator`，实现 `generate(snapshot)`，用 `@register("generator", "xxx")` 注册。
+- **新清洗规则**：继承 `Processor`，逐条处理实现 `process_one`，需要全局视角时重写 `process`。
+- **推理类数据**：新增 Source（题库）和 Generator（种子扩增），`prompts.py` 里加对应的 kind，验证器用 `math` 或 `exact_match`，然后复用 `teacher_sampling`、`difficulty_filter` 和导出器即可。
+- **自定义插件模块**：在配置中写 `plugins: [my_pkg.my_plugins]`，流水线启动时会自动导入。
+
+## 六、当前为骨架、需按环境补全的部分
+
+- `exporters/harbor.py` 中的 task.toml 字段、reward 文件路径需与所用 Harbor 版本的官方文档核对。
+- `agent_calibration` 的命令模板和结果解析需按 Harbor CLI 版本调整；Agent 轨迹回流 SFT 尚未实现解析。
+- `bug_injection` 目前只支持 Python（基于 ast），多语言请换成 tree-sitter。
+- 沙箱为单机 Docker；规模化时按 `DockerSandbox` 接口实现 K8s / Modal 等版本。
+- 依赖安装（`setup_cmd`）每次运行都会重复执行，生产环境应预构建并缓存仓库镜像。

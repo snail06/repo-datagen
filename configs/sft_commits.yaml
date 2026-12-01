@@ -1,0 +1,34 @@
+# 示例 1：从提交记录生成 SFT 数据（不需要 LLM，可直接运行）
+name: sft_commits
+output_dir: outputs
+
+sources:
+  - type: git
+    repos:
+      - path: .                                   # 本地仓库
+      # - url: https://github.com/psf/requests.git  # 远程仓库
+      #   ref: main
+      #   test_cmd: "pip install -e . -q && pytest -x -q"
+
+generators:
+  - type: commit_history
+    max_commits: 2000
+    max_files: 3
+    max_changed_lines: 200
+    tasks: [code_edit, commit_message]
+
+processors:
+  - type: length_filter
+    min_chars: 30
+    max_chars: 40000
+  - type: secret_filter
+  - type: python_syntax_check
+  - type: exact_dedup
+  - type: minhash_dedup
+    threshold: 0.85
+  # - type: decontaminate
+  #   benchmark_files: [benchmarks/humaneval.jsonl]
+
+exporters:
+  - type: sft_jsonl
+    format: messages
