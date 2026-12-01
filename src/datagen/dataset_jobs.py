@@ -67,14 +67,29 @@ def clean_config(data, name):
     if runner not in ("unittest", "pytest"):
         raise ValueError("请选择 Python 测试运行器")
     judge = model_config(data, "judge", "allow_model_input")
-    evidence = data.get("evidence") if isinstance(data.get("evidence"), dict) else {"mode": "static"}
+    if not judge and data.get("default_model"):
+        fallback = dict(data)
+        fallback["judge_model"] = data.get("default_model")
+        fallback["judge_url"] = data.get("default_url", "")
+        fallback["judge_env"] = data.get("default_env", "OPENAI_API_KEY")
+        fallback["allow_model_input"] = data.get("allow_default_input") is True
+        judge = model_config(fallback, "judge", "allow_model_input")
+    profile = data.get("quality_profile", "standard")
+    if "harbor" in outputs:
+        default_mode = "static" if profile == "static" else "docker"
+    else:
+        default_mode = "static"
+    evidence = data.get("evidence") if isinstance(data.get("evidence"), dict) else {"mode": default_mode}
+    if evidence.get("mode") == "docker" and not shutil.which("docker"):
+        raise ValueError("Harbor 重验需要 Docker；如需仅规则清洗请选择 static 质量档")
     screening = data.get("screening") if isinstance(data.get("screening"), dict) else {"enabled": False}
     selection = data.get("selection") if isinstance(data.get("selection"), dict) else {}
     return dict(operation="clean", name=name, input_id=input_id, input_path=location,
                 outputs=list(dict.fromkeys(outputs)), recipe=recipe, evidence_path=evidence,
                 baseline=baseline.strip(), min_rate=lower, max_rate=upper, min_attempts=attempts,
                 benchmark_path=benchmark, judge=judge, near_dedup=data.get("near_dedup") is True,
-                runner=runner, evidence=evidence, screening=screening, selection=selection)
+                runner=runner, evidence=evidence, screening=screening, selection=selection,
+                quality_profile=profile)
 
 
 def model_config(data, prefix, consent_field):
@@ -156,12 +171,13 @@ def imported_sample(row, index, digest):
     return sample
 
 
-def parse_samples(records, digest, managed):
+def parse_samples(records, digest, managed, preserve_dropped=False):
     samples, rejected, seen = [], [], set()
     for i, row in enumerate(records, 1):
         try:
             sample = Sample.from_dict(row) if managed else imported_sample(row, i, digest)
-            sample.dropped = None
+            if not preserve_dropped:
+                sample.dropped = None
             for key in ("calibration", "review", "model_review", "patch_applies"):
                 sample.labels.pop(key, None)
             if sample.id in seen:
@@ -302,7 +318,8 @@ def clean_dataset(root, input_file, config, on_progress, managed):
     rows, digest = input_rows(input_file, tolerate_invalid=not managed)
     if not rows:
         raise ValueError("输入数据集没有样本")
-    samples, invalid = parse_samples(rows, digest, managed)
+    samples, invalid = parse_samples(rows, digest, managed,
+                                     preserve_dropped=input_file.name == "final.jsonl")
     ctx = Context.from_config({"llms": {"judge": config["judge"]}}, root)
     funnel = []
 

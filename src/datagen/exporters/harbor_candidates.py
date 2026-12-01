@@ -273,7 +273,7 @@ def _selection_priority(record):
 
 
 def select_tasks(records, config):
-    """Mark records selected/rejected under source, module and operator quotas."""
+    """Mark records selected/rejected under route, source, module and operator quotas."""
     if not config:
         for record in records:
             record.setdefault("selected", True)
@@ -281,10 +281,16 @@ def select_tasks(records, config):
     target = config.get("target")
     module_max = config.get("module_max", 2)
     operator_max = config.get("operator_max", 5)
+    allowed = set(config.get("allowed_routes") or ())
     module_counts: Counter[str] = Counter()
     operator_counts: Counter[str] = Counter()
     selected = 0
     for record in sorted(records, key=_selection_priority):
+        route = record.get("route", "unmeasured")
+        if allowed and route not in allowed:
+            record["selected"] = False
+            record["selection_reason"] = "route_not_deliverable"
+            continue
         if target is not None and selected >= int(target):
             record["selected"] = False
             record["selection_reason"] = "target_reached"
@@ -300,6 +306,7 @@ def select_tasks(records, config):
             record["selection_reason"] = "operator_quota"
             continue
         record["selected"] = True
+        record.pop("selection_reason", None)
         selected += 1
         module_counts[module] += 1
         if operator:
@@ -311,13 +318,14 @@ def select_tasks(records, config):
 class HarborCandidates(Exporter):
     def __init__(self, ctx, runner, evidence=None, screening=None, selection=None,
                  install="auto", min_instruction_chars=40, require_expected_behavior=False,
-                 max_repo_bytes=MAX_REPO_BYTES):
+                 max_repo_bytes=MAX_REPO_BYTES, publish=True):
         super().__init__(ctx)
         self.runner = runner
         self.evidence_config = evidence or {"mode": "static"}
         self.screening_config = screening or {}
         self.selection_config = selection or {}
         self.install = install
+        self.publish = publish
         self.min_instruction_chars = min_instruction_chars
         self.require_expected_behavior = require_expected_behavior
         self.max_repo_bytes = max_repo_bytes
@@ -377,6 +385,9 @@ class HarborCandidates(Exporter):
             commit = sample.source.get("commit")
             if not commit:
                 skipped["no_source_commit"] += 1
+                continue
+            if not sample.source.get("repo_path"):
+                skipped["no_repo_snapshot"] += 1
                 continue
             identity = (sample.source.get("repo_url") or sample.source.get("repo_path"),
                         sample.source.get("parent") or commit,
@@ -449,6 +460,7 @@ class HarborCandidates(Exporter):
         summary = {
             "num_tasks": len(tasks),
             "num_rl": sum(1 for row in tasks if row.get("route") == "rl"),
+            "publish": self.publish,
             "verification": "docker-evidence" if self.gate is not None else "static-only",
             "tasks": tasks,
             "skipped": dict(skipped),

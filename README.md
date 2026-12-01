@@ -53,6 +53,23 @@ datagen stats workbench-runs/<id>
 
 难度分档：`p=0 unsolved`、`0<p<0.25 hard`、`0.25≤p<0.75 medium`、`0.75≤p<1 easy`、`p=1 trivial`；`unsolved → reserve`、`trivial → sft_only`、其余 `rl`，基础设施错误不计入分母并标记 `unmeasured`，样本保留。阈值与路由可在 `screening.thresholds` / `screening.policy` 中覆盖。
 
+### 目标条数、质量档与自动补轮（新增）
+
+工作台生成不再让用户填“候选上限”，而是填**目标条数**：
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `target` | 20 | 最终希望交付的合格任务数 |
+| `oversample` | 1.8 | 每轮候选数 = `target × oversample`，上限 200 |
+| `max_rounds` | 3 | 达标前最多自动补几轮；每轮通过 commit skip / mutation offset 换候选 |
+| `quality_profile` | `standard` | `strict`：Docker 证据 + 模型难度都必须成功；`standard`：Docker 证据必须成功，难度可 `unmeasured`；`static`：仅规则检查 |
+
+- `strict` 要求配置模型；缺失时请求直接报错，不会静默降级。
+- `standard` / `strict` 会在**只导出 SFT** 时也先渲染 Harbor 任务并跑证据，SFT 继承 `evidence/difficulty/split` 标签；验证产物写入 `export/harbor_candidates`，但不发布 ZIP（`publish=false`）。
+- 达到目标后停止；未达标时 `report.json` / `dataset_summary.json` 记录 `target_met=false` 与 `shortfall`。
+- 发布 ZIP 只包含 `selected=true` 的任务；有 RL 任务时另出 `harbor-rl.zip`，并写 `release.json`。
+- 清洗阶段默认读取 `final.jsonl`（带证据/难度标签）；对工作台内同源数据可勾选“重跑 Docker 证据”，外部导入的 JSONL 只能做规则清洗（没有仓库快照）。
+
 对标 Repo2RLEnv 的路线差异、测试级验收门槛和横向比较方法见 [Repo2RLEnv 对照与验收标准](REPO2RLENV-COMPARISON.md)。
 
 ### 严格清洗的校准证据

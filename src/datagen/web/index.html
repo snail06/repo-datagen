@@ -35,7 +35,12 @@
         <form id="run-form">
           <div class="field-row wide">
             <label class="field">数据集名称<input name="name" required maxlength="80" value="pricing-demo"></label>
-            <label class="field">生成处理上限<input type="number" name="limit" min="1" max="200" value="30" required><small class="result-note">历史线按合格提交计数，合成线按候选计数。</small></label>
+            <label class="field">目标条数<input type="number" name="target" min="1" max="200" value="20" required><small class="result-note">最终希望交付的合格任务数；不足时自动补轮。</small></label>
+          </div>
+          <div class="field-row wide">
+            <label class="field">质量档<select name="quality_profile"><option value="strict">严格：Docker 证据 + 模型难度</option><option value="standard" selected>标准：Docker 证据，难度可未测</option><option value="static">静态：仅规则检查</option></select></label>
+            <label class="field">过采样倍数<input type="number" name="oversample" min="1" max="3" step="0.1" value="1.8"><small class="result-note">每轮候选数 = 目标条数 × 倍数。</small></label>
+            <label class="field">最大补轮次数<input type="number" name="max_rounds" min="1" max="5" value="3"></label>
           </div>
           <fieldset><legend>仓库来源</legend>
             <div class="segments">
@@ -68,7 +73,6 @@
                 <label class="field">难度采样次数（k）<input name="screen_k" type="number" min="1" max="10" value="3"></label>
               </div>
               <label class="simple"><input type="checkbox" name="screen_difficulty">按目标模型采样测难度；服务不可用时标记 unmeasured 而不是丢弃</label>
-              <label class="field">目标任务数（可选）<input name="selection_target" type="number" min="1" max="1000" placeholder="留空不限制"></label>
             </div>
           </fieldset>
           <label class="field">自定义源码后缀（可选）<input name="extra_extensions" maxlength="240" placeholder=".foo,.bar"></label>
@@ -82,7 +86,16 @@
             </div>
             <label class="simple"><input name="allow_generator_input" type="checkbox">允许向所选服务发送提交说明、补丁片段或变异线索</label>
           </details>
-          <div class="form-foot"><p>保存原始候选，并导出所勾选的格式。</p><button class="primary" type="submit">开始生成 <span aria-hidden="true">→</span></button></div>
+          <details>
+            <summary>默认模型（可选，题面/难度/评审共用）</summary>
+            <label class="field">模型 ID<input name="default_model" maxlength="160" placeholder="留空则使用上方生成模型"></label>
+            <label class="field">OpenAI 兼容 Base URL<input name="default_url" maxlength="500" placeholder="留空使用 OpenAI"></label>
+            <div class="field-row">
+              <label class="field">密钥环境变量名<input name="default_env" maxlength="120" value="OPENAI_API_KEY"></label>
+            </div>
+            <label class="simple"><input name="allow_default_input" type="checkbox">允许向所选默认模型发送仓库片段</label>
+          </details>
+          <div class="form-foot"><p>按目标条数生成，证据/难度不足时自动补轮；达到目标后冻结。</p><button class="primary" type="submit">开始生成 <span aria-hidden="true">→</span></button></div>
           <p id="form-error" class="error" role="alert" hidden></p>
         </form>
         <form id="clean-form" hidden>
@@ -127,6 +140,13 @@
             <label class="field">最少有效试验次数<input name="min_attempts" type="number" min="3" max="100" value="5"></label>
           </fieldset>
           <label class="simple"><input name="near_dedup" type="checkbox">MinHash 近重复过滤（需安装 datasketch）</label>
+          <fieldset><legend>清洗后输出</legend>
+            <div class="option-grid">
+              <label class="option"><input type="checkbox" name="outputs" value="sft" checked><span><strong>SFT JSONL</strong><small>清洗后的对话数据</small></span></label>
+              <label class="option"><input type="checkbox" name="outputs" value="harbor"><span><strong>Harbor 任务包</strong><small>仅工作台内同源数据可重跑证据</small></span></label>
+            </div>
+            <label class="simple"><input name="clean_reverify" type="checkbox">对同源数据重跑 Docker 证据与 F2P/P2P（需要生成阶段保留的仓库快照）</label>
+          </fieldset>
           <details>
             <summary>模型质量评审（可选）</summary>
             <label class="field">评审模型 ID<input name="judge_model" maxlength="160" placeholder="留空则跳过"></label>

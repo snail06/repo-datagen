@@ -137,7 +137,8 @@ def file_delta(path, before, after, test=False):
 class WorkbenchCommits(Generator):
     def __init__(self, ctx, limit, test_cmd=None, difficulty="any", include_reversions=False,
                  include_commits=True, model_budget=20, extra_extensions=(), harbor_only=False, defer_model=False,
-                 require_fix=False, min_changed_lines=3, require_new_test=False, max_per_module=3):
+                 require_fix=False, min_changed_lines=3, require_new_test=False, max_per_module=3,
+                 commit_offset=0):
         super().__init__(ctx)
         self.limit, self.test_cmd = limit, test_cmd
         self.difficulty, self.include_reversions, self.include_commits = difficulty, include_reversions, include_commits
@@ -149,6 +150,7 @@ class WorkbenchCommits(Generator):
         self.min_changed_lines = min_changed_lines
         self.require_new_test = require_new_test
         self.max_per_module = max_per_module
+        self.commit_offset = max(0, int(commit_offset))
         self.skipped_commits = Counter()
 
     def generate(self, snap):
@@ -158,6 +160,7 @@ class WorkbenchCommits(Generator):
         module_counts = Counter()
         # Scan more history than the requested output cap when difficulty filters are active.
         for entry in git_output(snap.path, "rev-list", "--parents", "--no-merges",
+                                f"--skip={self.commit_offset}",
                                 f"--max-count={min(1000, max(30, self.limit * 8))}", snap.commit).splitlines():
             parts = entry.split()
             if len(parts) != 2:
@@ -381,7 +384,8 @@ class WorkbenchMutations(Generator):
     """Generate one local functional mutation per eligible function."""
 
     def __init__(self, ctx, limit, difficulty="any", model_budget=20, defer_model=False,
-                 test_cmd=None, max_per_file=1, exclude_external=True, min_related_tests=1):
+                 test_cmd=None, max_per_file=1, exclude_external=True, min_related_tests=1,
+                 candidate_offset=0):
         super().__init__(ctx)
         self.limit, self.difficulty = limit, difficulty
         self.model = TaskModel(ctx, model_budget)
@@ -390,6 +394,7 @@ class WorkbenchMutations(Generator):
         self.max_per_file = max(1, int(max_per_file))
         self.exclude_external = exclude_external
         self.min_related_tests = max(0, int(min_related_tests))
+        self.candidate_offset = max(0, int(candidate_offset))
 
     def generate(self, snap):
         paths = [p for p in files(snap.path, "ls-tree", "-r", "--name-only", "-z", snap.commit)
@@ -444,7 +449,8 @@ class WorkbenchMutations(Generator):
         counts = {operator: 0 for operator in ("comparison_boundary", "arithmetic_operator", "integer_offset")}
         per_file = Counter()
         commit_date = git_output(snap.path, "show", "-s", "--format=%cI", snap.commit).strip()
-        for path, name, contract, related, branches, level, code, options in targets[:self.limit]:
+        for path, name, contract, related, branches, level, code, options in \
+                targets[self.candidate_offset:self.candidate_offset + self.limit]:
             if per_file[path] >= self.max_per_file:
                 continue
             choice = min(range(len(options)), key=lambda i: (counts[options[i][0]], i))

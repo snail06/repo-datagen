@@ -58,7 +58,9 @@ function updateForm() {
   drawMetadata($("config-summary"), [
     ["仓库来源", sources[source.value]],
     ["生成策略", strategies.map((value) => value === "commits" ? "提交记录" : "缺陷注入").join("、") || "未选择"],
-    ["处理上限", form.elements.limit.value || "未设置"],
+    ["处理上限", form.elements.target.value || "未设置"],
+    ["质量档", form.elements.quality_profile.value],
+    ["过采样", form.elements.oversample.value],
     ["预估难度", levels[form.elements.difficulty.value] || "不限"],
     ["产物", outputs.map((value) => value === "sft" ? "SFT JSONL" : "Harbor 任务包").join("、") || "未选择"],
   ]);
@@ -772,18 +774,22 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   const data = new FormData(form);
   submitJob(form, "form-error", {operation: "generate", name: data.get("name"), source: data.get("source"),
-    location: data.get("location") || "", ref: data.get("ref") || "HEAD", limit: Number(data.get("limit")),
+    location: data.get("location") || "", ref: data.get("ref") || "HEAD", target: Number(data.get("target")),
+    oversample: Number(data.get("oversample") || 1.8), max_rounds: Number(data.get("max_rounds") || 3),
+    quality_profile: data.get("quality_profile"),
     strategies: data.getAll("strategies"), difficulty: data.get("difficulty"),
     outputs: data.getAll("outputs"), runner: data.get("runner"),
     verify_harbor: data.has("verify_harbor"),
-    evidence_mode: data.has("verify_harbor") ? "docker" : "static",
+    evidence_mode: data.get("quality_profile") === "static" ? "static"
+      : (data.has("verify_harbor") ? "docker" : "static"),
     evidence_trials: Number(data.get("evidence_trials") || 2),
     screen_difficulty: data.has("screen_difficulty"),
     screen_k: Number(data.get("screen_k") || 3),
-    selection_target: data.get("selection_target") ? Number(data.get("selection_target")) : null,
     extra_extensions: data.get("extra_extensions"),
     generator_model: data.get("generator_model"), generator_url: data.get("generator_url"),
     generator_env: data.get("generator_env"), model_budget: Number(data.get("model_budget")),
+    default_model: data.get("default_model"), default_url: data.get("default_url"),
+    default_env: data.get("default_env"), allow_default_input: data.has("allow_default_input"),
     allow_generator_input: data.has("allow_generator_input")});
 });
 
@@ -809,7 +815,10 @@ cleanForm.addEventListener("submit", (event) => {
     recipe: data.get("recipe"), evidence_path: strict ? data.get("evidence_path") : null,
     baseline: strict ? data.get("baseline") : "", min_rate: strict ? Number(data.get("min_rate")) : .2,
     max_rate: strict ? Number(data.get("max_rate")) : .8, min_attempts: strict ? Number(data.get("min_attempts")) : 5,
-    benchmark_path: data.get("benchmark_path"), near_dedup: data.has("near_dedup"), outputs: ["sft"],
+    benchmark_path: data.get("benchmark_path"), near_dedup: data.has("near_dedup"),
+    outputs: data.getAll("outputs"),
+    evidence: data.has("clean_reverify") ? {mode: "docker", trials: 2, canaries: true} : {mode: "static"},
+    quality_profile: data.has("clean_reverify") ? "standard" : "static",
     judge_model: data.get("judge_model"), judge_url: data.get("judge_url"),
     judge_env: data.get("judge_env"), allow_model_input: data.has("allow_model_input")});
 });

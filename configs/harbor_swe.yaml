@@ -2,6 +2,8 @@
 #
 # 生成阶段已经内置：意图过滤、关联测试定位、F2P/P2P 证据、部分/噪声 canary、
 # 目标模型 k 次采样难度、文件/函数去重、题面语义去重、时间切分。
+# 注意：YAML 直跑没有工作台的自动补轮；limit 建议设为 target × oversample，
+# 工作台入口则会按 target 自动补轮。
 name: harbor_swe
 output_dir: outputs
 

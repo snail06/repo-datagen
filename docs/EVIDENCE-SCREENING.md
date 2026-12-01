@@ -192,7 +192,30 @@ llms:
 - 题型仍以 Python 提交回放和 Python AST 变异的稳定测试为主；Node 只支持自包含 `node:test` 路线。
 - 求解器通过率是“难度信号”，不是绝对能力值；换模型/换 harness 后必须重筛。
 
-## 6. 推荐发布口径
+## 6. 目标条数、质量档与自动补轮
+
+工作台生成以 `target` 而不是“候选上限”为输入：
+
+```yaml
+target: 20
+oversample: 1.8      # 每轮候选 = ceil(target * oversample)
+max_rounds: 3        # 未达标时自动补轮
+quality_profile: standard   # strict | standard | static
+```
+
+| profile | Docker 证据 | 模型难度 | 未达标时 |
+| --- | --- | --- | --- |
+| `strict` | 必须成功 | 必须成功 | 继续补轮；仍不足则 `target_met=false` |
+| `standard` | 必须成功 | 可选，缺失为 `unmeasured` | 继续补轮；`unmeasured` 计入交付 |
+| `static` | 不运行 | 不运行 | 仅规则清洗，明确非高质量 |
+
+- `strict` 缺模型 / 缺 Docker 直接报错；`standard` 缺 Docker 也报错（请显式选择 `static`）。
+- `standard`/`strict` 在只导出 SFT 时也会先渲染并验证 Harbor 任务，`publish_harbor=false` 时不生成发布 ZIP。
+- 每轮用 `--skip` / candidate offset 换历史窗口和变异函数；`round-2/`、`round-3/` 保留审计。
+- 最终 `dataset_summary.json` 记录 `target`、`delivered`、`target_met`、`shortfall`、逐轮统计。
+- 发布 ZIP 只含 `selected=true`；有 RL 任务时额外生成 `harbor-rl.zip`，并写 `release.json`。
+
+## 7. 推荐发布口径
 
 - RL 集：`route == "rl"`，且 `evidence.status == "verified"`、`difficulty.level in {hard, medium, easy}`。
 - SFT 集：可使用 `route == "sft_only"` 的 p=1 任务做示范轨迹；不要把 `trivial` 混入 RL。

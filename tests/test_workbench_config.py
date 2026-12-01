@@ -31,3 +31,62 @@ def test_clean_request_defaults(tmp_path):
     assert config["evidence"]["mode"] in ("docker", "static")
     assert config["screening"]["enabled"] is False
     assert config["selection"]["module_max"] == 2
+
+
+def test_target_and_oversample_drive_limit(tmp_path):
+    config = clean_request({
+        "name": "demo", "operation": "generate", "source": "demo", "ref": "HEAD",
+        "target": 10, "oversample": 2.0, "quality_profile": "static",
+        "strategies": ["commits", "mutations"], "difficulty": "any",
+        "runner": "unittest", "outputs": ["sft"],
+    })
+    assert config["target"] == 10
+    assert config["limit"] == 20
+    assert config["quality_profile"] == "static"
+    assert config["evidence"]["mode"] == "static"
+    assert config["validate_harbor"] is False
+    assert config["publish_harbor"] is False
+    assert config["screening"]["enabled"] is False
+
+
+def test_strict_requires_model(tmp_path):
+    import pytest
+    with pytest.raises(ValueError):
+        clean_request({
+            "name": "demo", "operation": "generate", "source": "demo", "ref": "HEAD",
+            "target": 5, "quality_profile": "strict",
+            "strategies": ["commits"], "difficulty": "any",
+            "runner": "unittest", "outputs": ["sft"],
+        })
+
+
+def test_harbor_zip_only_contains_selected(tmp_path):
+    import zipfile
+    from datagen.workbench import _write_harbor_zips
+    harbor = tmp_path / "export" / "harbor_candidates"
+    for name in ("task-a", "task-b"):
+        (harbor / name).mkdir(parents=True)
+        (harbor / name / "task.toml").write_text("version = \"1.0\"\n")
+    records = [
+        {"name": "task-a", "selected": True, "route": "rl", "difficulty": "medium"},
+        {"name": "task-b", "selected": False, "route": "reserve", "difficulty": "unsolved"},
+    ]
+    _write_harbor_zips(tmp_path, records, publish=True)
+    with zipfile.ZipFile(tmp_path / "harbor-candidates.zip") as archive:
+        assert "task-a/task.toml" in archive.namelist()
+        assert "task-b/task.toml" not in archive.namelist()
+    with zipfile.ZipFile(tmp_path / "harbor-rl.zip") as archive:
+        assert "task-a/task.toml" in archive.namelist()
+
+
+def test_profile_allowed_routes_and_selection():
+    from datagen.exporters.harbor_candidates import select_tasks
+    from datagen.workbench import selection_config
+    assert selection_config({}, 5, "strict")["allowed_routes"] == ["rl"]
+    assert "unmeasured" in selection_config({}, 5, "standard")["allowed_routes"]
+    records = [{"name": "a", "route": "sft_only", "module": "m"},
+               {"name": "b", "route": "rl", "module": "m"}]
+    select_tasks(records, {"target": 5, "allowed_routes": ["rl"]})
+    assert records[0]["selected"] is False
+    assert records[0]["selection_reason"] == "route_not_deliverable"
+    assert records[1]["selected"] is True
