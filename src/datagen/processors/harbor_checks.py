@@ -57,13 +57,15 @@ class GradingCheck(Processor):
         self.image, self.repeats, self.setup_cmd, self.workers = image, repeats, setup_cmd, workers
 
     def _run(self, s: Sample, apply_reference: bool) -> list[bool]:
+        if not s.verifier or not s.verifier.get("test_cmd"):
+            return [False]
         results = []
         with prepare_workspace(s) as ws:
             if apply_reference:
                 (ws / ".ref.patch").write_text(s.reference or "", "utf-8")
             script = " && ".join(filter(None, [
                 self.setup_cmd,
-                "git apply .ref.patch" if apply_reference else None,
+                "git apply --unidiff-zero .ref.patch" if apply_reference else None,
                 s.verifier["test_cmd"],
             ]))
             for _ in range(self.repeats):
@@ -72,6 +74,9 @@ class GradingCheck(Processor):
         return results
 
     def _one(self, s: Sample) -> None:
+        if not s.verifier or not s.verifier.get("test_cmd"):
+            s.drop("grading:no_test_cmd")
+            return
         null = self._run(s, apply_reference=False)
         oracle = self._run(s, apply_reference=True)
         s.labels["grading"] = {"null": null, "oracle": oracle}
@@ -108,9 +113,11 @@ class AgentCalibration(Processor):
         for f in jobs_dir.rglob("result.json"):
             try:
                 data = json.loads(f.read_text("utf-8"))
-                r = data.get("verifier_result", {}).get("reward") or data.get("reward")
-                if r is not None:
-                    rewards.append(float(r if not isinstance(r, dict) else next(iter(r.values()))))
+                value = (data.get("verifier_result") or {}).get("reward")
+                if value is None:
+                    value = data.get("reward")
+                if value is not None:
+                    rewards.append(float(value if not isinstance(value, dict) else next(iter(value.values()))))
             except Exception:  # noqa: BLE001
                 continue
         return rewards
@@ -143,7 +150,7 @@ class DifficultyFilter(Processor):
                  buckets: dict[str, list[float]] | None = None):
         super().__init__(ctx)
         self.key, self.min_rate, self.max_rate = key, min_rate, max_rate
-        self.buckets = buckets or {"hard": [0.0, 0.2], "medium": [0.2, 0.7], "easy": [0.7, 1.01]}
+        self.buckets = buckets or {"hard": [0.0, 0.25], "medium": [0.25, 0.75], "easy": [0.75, 1.01]}
 
     def process_one(self, s: Sample) -> None:
         rate = s.labels.get(self.key)

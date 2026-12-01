@@ -24,6 +24,10 @@ processors:
   - type: secret_filter
   - type: python_syntax_check
   - type: exact_dedup
+  - type: file_function_dedup
+  - type: instruction_jaccard_dedup
+    threshold: 0.82
+  - type: time_split
   - type: minhash_dedup
     threshold: 0.85
   # - type: decontaminate

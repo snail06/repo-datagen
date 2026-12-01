@@ -19,6 +19,8 @@ from datagen.core.utils import write_jsonl
 from datagen.exporters.sft_jsonl import SFTJsonlExporter
 from datagen.processors.basic import LengthFilter, PythonSyntaxCheck, SecretFilter
 from datagen.processors.dedup import Decontaminate, MinHashDedup
+from datagen.processors.governance import FileFunctionDedup, InstructionJaccardDedup, TimeSplit
+from datagen.reporting import write_reports
 from datagen.prompts import build_messages
 
 LEVELS = ("any", "easy", "medium", "hard")
@@ -65,10 +67,14 @@ def clean_config(data, name):
     if runner not in ("unittest", "pytest"):
         raise ValueError("请选择 Python 测试运行器")
     judge = model_config(data, "judge", "allow_model_input")
+    evidence = data.get("evidence") if isinstance(data.get("evidence"), dict) else {"mode": "static"}
+    screening = data.get("screening") if isinstance(data.get("screening"), dict) else {"enabled": False}
+    selection = data.get("selection") if isinstance(data.get("selection"), dict) else {}
     return dict(operation="clean", name=name, input_id=input_id, input_path=location,
                 outputs=list(dict.fromkeys(outputs)), recipe=recipe, evidence_path=evidence,
                 baseline=baseline.strip(), min_rate=lower, max_rate=upper, min_attempts=attempts,
-                benchmark_path=benchmark, judge=judge, near_dedup=data.get("near_dedup") is True, runner=runner)
+                benchmark_path=benchmark, judge=judge, near_dedup=data.get("near_dedup") is True,
+                runner=runner, evidence=evidence, screening=screening, selection=selection)
 
 
 def model_config(data, prefix, consent_field):
@@ -213,7 +219,7 @@ def check_patch(sample, workdir):
                 target.write_text(content, encoding="utf-8", newline="\n")
             patch = root / "fix.patch"
             patch.write_text(sample.reference, encoding="utf-8", newline="\n")
-            result = subprocess.run(["git", "apply", "--check", str(patch)], cwd=tree, timeout=20,
+            result = subprocess.run(["git", "apply", "--unidiff-zero", "--check", str(patch)], cwd=tree, timeout=20,
                                     capture_output=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(root)})
         except (OSError, subprocess.SubprocessError):
             return sample.drop("patch:check_error")
@@ -324,6 +330,12 @@ def clean_dataset(root, input_file, config, on_progress, managed):
         record("calibration")
     exact_dedup(samples)
     record("exact_dedup")
+    FileFunctionDedup(ctx).process(samples)
+    record("file_function_dedup")
+    InstructionJaccardDedup(ctx).process(samples)
+    record("instruction_jaccard_dedup")
+    TimeSplit(ctx).process(samples)
+    record("time_split")
     if config["near_dedup"]:
         try:
             MinHashDedup(ctx).process(samples)
@@ -352,14 +364,17 @@ def clean_dataset(root, input_file, config, on_progress, managed):
     write_jsonl(root / "dropped.jsonl", dropped)
     exports = {}
     if kept and "sft" in config["outputs"]:
-        exports["sft_jsonl"] = SFTJsonlExporter(ctx, include_meta=False, reasoning="drop", val_ratio=.2).export(
+        exports["sft_jsonl"] = SFTJsonlExporter(ctx, include_meta=True, reasoning="drop", val_ratio=.2).export(
             kept, root / "export" / "sft_jsonl")
     if kept and "harbor" in config["outputs"]:
         from datagen.exporters.harbor_candidates import HarborCandidates
-        exports["harbor_candidates"] = HarborCandidates(ctx, config["runner"]).export(
-            kept, root / "export" / "harbor_candidates")
+        exports["harbor_candidates"] = HarborCandidates(
+            ctx, config["runner"], evidence=config.get("evidence"), screening=config.get("screening"),
+            selection=config.get("selection"), install=(config.get("evidence") or {}).get("install", "auto")
+        ).export(kept, root / "export" / "harbor_candidates")
+    stats = write_reports(root, samples, name=config["name"], config=config)
     return {"input_sha256": digest, "dataset_sha256": output_digest, "evidence_sha256": evidence_hash,
-            "input_id": config["input_id"],
+            "input_id": config["input_id"], "stats": stats,
             "funnel": funnel, "drop_reasons": dict(Counter(row["reason"] for row in dropped)), "exports": exports}
 
 

@@ -27,3 +27,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 datagen = ["web/*.html", "web/*.css", "web/*.js", "exporters/*.mjs"]
+
+[tool.pytest.ini_options]
+markers = [
+  "docker: requires a working Docker daemon and network-capable image build",
+]

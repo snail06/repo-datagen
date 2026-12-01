@@ -27,7 +27,7 @@ class TestExecVerifier(Verifier):
     def verify(self, sample: Sample, candidate: str) -> VerifyResult:
         with prepare_workspace(sample) as ws:
             (ws / ".cand.patch").write_text(extract_patch(candidate), "utf-8")
-            script = " && ".join(filter(None, [self.setup_cmd, "git apply .cand.patch", self.test_cmd]))
+            script = " && ".join(filter(None, [self.setup_cmd, "git apply --unidiff-zero .cand.patch", self.test_cmd]))
             code, out = self.ctx.sandbox.run(self.image, script, mounts={str(ws): "/workspace"})
         return VerifyResult(passed=code == 0, score=1.0 if code == 0 else 0.0, log=out[-2000:])
 

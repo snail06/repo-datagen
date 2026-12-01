@@ -24,17 +24,34 @@ python -m datagen.workbench
 | 清洗 | 读取指定版本 → 校验输入、长度、疑似密钥、语法与补丁 → 按配方核查外部校准证据 → 去重、可选去污染及模型评审 → 输出独立清洗版本与淘汰原因。重新清洗时重新计算本次评审标签，上一版结论可从来源版本追溯。 |
 | 导出 | SFT 输出对话 JSONL。Linux Harbor 候选输出任务包、来源样本 ID 与文件内容摘要。包内判分脚本记录实际执行的测试模块，零收集或遗漏指定模块时不会生成有效奖励。 |
 
-测试模块覆盖是最低要求。单个模块中某条关键断言被跳过仍可能漏检；发布为训练环境前，还需要按测试 ID 验证 F2P/P2P、运行正负对照并完成目标系统原生试跑。跨平台验收见 [Harbor 试点方案](HARBOR-PILOT.md)。
+测试模块覆盖是最低要求。工作台现在默认对 Harbor 候选执行本地 Docker 证据门禁：重复 NOP/ORACLE 对照、逐测试 F2P/P2P、部分补丁与噪声补丁 canary；不再依赖 `harbor` CLI。发布为训练环境前仍建议在目标系统原生试跑。详细契约与命令见 [证据门禁与难度筛查](docs/EVIDENCE-SCREENING.md)。跨平台验收见 [Harbor 试点方案](HARBOR-PILOT.md)。
 
-- **提交记录生成**读取固定 Git 提交，分离源码、测试和常见项目配置，保存变更前上下文和完整源码补丁。支持同一提交中的文本源码新增和删除，但要求至少涉及一个已有源码文件。Python 使用 AST 排除纯格式、注释和文档字符串变更，其他语言使用 Git 文本变更和静态测试线索。工作台报告会显示语言和跳过提交的原因。未内置的语言可在「自定义源码后缀」输入，例如 `.foo,.bar`。测试线索尚未经过运行验证。
-- **合成缺陷生成**当前使用 Python AST，优先使用能静态关联现有测试的函数，并接受有 docstring 的函数。支持比较边界、算术运算符、整数偏移。每个函数最多选一个局部计算变异，参考补丁由原始源码反向构造。入门和中等档可选，难度来自函数结构。其他语言可从提交记录生成 SFT 和历史回归候选；工作台 Harbor 候选包仍使用 Linux Python 运行环境。
-- **生成质量准入**先保存原始候选，再检查长度、密钥、Python 语法、补丁可应用性和基线补丁去重。Harbor 单选时，Node 候选还要通过依赖快照预检。配置生成模型后，模型撰写题面，另一次调用独立复核题面的清晰度、证据一致性、训练价值和答案泄露，必要时修订一次并复评。默认预算 20 次请求，覆盖初稿、复核和修订。模型模式下，未通过复核、超预算或服务异常的样本不会导出。未配置模型时只进行静态准入。Git 参考补丁保持原样。
-- **生成模型配置**位于「生成工作台 → 生成模型（可选）」。填写模型 ID、OpenAI 兼容 Base URL 和密钥环境变量名，并允许发送必要的仓库片段。模型作用于题面，原始候选写入 `generated.jsonl`，模型请求次数、准入结果和淘汰原因写入 `report.json`。勾选生成后的 Harbor 动态验收可另产出 `harbor-cleaned.zip`；没有 CLI 或 Docker 时只保留候选包，并在报告注明。
-- **清洗**可以选择历史生成或清洗成果，也可以输入本机 JSONL 绝对路径。外部文件支持 `messages` 对话或 `problem` / `reference` 样本。原始输入保持原样。规则配方执行长度、疑似密钥、Python 语法、补丁应用和精确去重，支持额外开启 MinHash 和留出评测集重叠检查。产生 `cleaned.jsonl`、`dropped.jsonl`、报告和所选导出。相同任务的历史修复与回归变体可能被去重。如果保留两类任务，建议组合不同来源的提交或分别检查去重后的类型分布。
+- **提交记录生成**读取固定 Git 提交，分离源码、测试和常见项目配置，保存变更前上下文和完整源码补丁。新增意图过滤：拒绝 chore/docs/style/ci/build/test/refactor/revert、纯格式和小于 3 行的琐碎改动；Harbor 单选项要求 fix/regression 意图与变更测试。复杂度使用 `patch_complexity_v2`（文件、hunk、改动行、符号、跨模块、分支、issue 引用），并限制单顶层模块候选数。
+- **合成缺陷生成**当前使用 Python AST，优先使用能静态关联现有测试的函数，并接受有 docstring 的函数。支持比较边界、算术运算符、整数偏移。每个函数最多选一个局部计算变异，参考补丁由原始源码反向构造。变异现在会附带关联测试文件并写入 verifier，因此可以进入 Harbor；排除 UI/数据库/网络/外部服务测试，按关联测试数和分支数排序，并允许 hard 档。其他语言可从提交记录生成 SFT 和历史回归候选；工作台 Harbor 候选包仍使用 Linux Python 运行环境。
+- **生成质量准入**先保存原始候选，再检查长度、密钥、Python 语法、补丁可应用性、文件/函数去重和基线补丁去重。Harbor 单选时，Node 候选还要通过依赖快照预检。配置生成模型后，模型撰写题面，另一次调用独立复核题面的清晰度、证据一致性、训练价值和答案泄露，必要时修订一次并复评。默认预算 20 次请求。模型服务异常、预算耗尽或密钥缺失时**保留静态合格的样本**并标记 `instruction_quality.fallback`，不再清空整批数据。未配置模型时执行静态题面检查（长度、期望行为、文件/符号/测试名/commit hash/补丁泄漏）。
+- **生成模型配置**位于「生成工作台 → 生成模型（可选）」。填写模型 ID、OpenAI 兼容 Base URL 和密钥环境变量名，并允许发送必要的仓库片段。模型作用于题面，原始候选写入 `generated.jsonl`，模型请求次数、准入结果和淘汰原因写入 `report.json`。勾选「Docker 证据校验」后，导出前直接构建任务镜像并跑 NOP/ORACLE/F2P/P2P/canary；没有 Docker 时回退为静态准入，并在报告注明。
+- **清洗**可以选择历史生成或清洗成果，也可以输入本机 JSONL 绝对路径。外部文件支持 `messages` 对话或 `problem` / `reference` 样本。原始输入保持原样。规则配方执行长度、疑似密钥、Python 语法、补丁应用、精确去重、文件/函数去重、题面语义去重和时间切分，支持额外开启 MinHash 和留出评测集重叠检查。产生 `cleaned.jsonl`、`dropped.jsonl`、报告和所选导出。
 - **模型质量评审**使用 OpenAI 兼容 Chat Completions 接口，核查题面清晰性、参考答案正确性和训练价值。填入模型 ID、兼容 Base URL、密钥环境变量名，并确认代码出站。该功能需要安装 `openai`。基础规则通过后才会发送题面、上下文与参考答案。每个维度至少 4 分才能保留。
-- **生成格式**可单选 SFT、单选 Harbor 或同时选择。直接生成 SFT 时，`train.jsonl` 是训练文件；规则清洗后按独立提交分组另产出 `val.jsonl`。原始候选、清洗后样本、淘汰记录和报告用于追溯。Harbor 生成产物是 `harbor-candidates.zip`，内含 `task.toml`、任务说明、环境、测试和参考解，初始状态为 `static-only`。
-- **Harbor 运行环境**支持 Python 和有限的 Node 路线。Node 只打包能用原生 `node:test` 执行、且通过相对导入覆盖变更源码的 JS/TS 行为测试。对无扩展名导入，只有在 Git 快照中找到唯一目标时才封存解析映射。快照只包含所需源码，不使用工作树的 `node_modules`、忽略的锁文件或机器上的缓存。需要 React/TSX、外部依赖、路径别名、源码文本断言或浏览器的任务不会自动进入这条路线。正式训练前需在 Harbor Docker 中通过 Oracle/NOP 和 F2P/P2P 动态验收。
-- **Harbor 清洗**接受工作台内的 Harbor ZIP、本地 ZIP 或本地任务目录。格式检查核对目录结构和 TOML。评测器校验通过 Harbor Docker 对同一任务分别进行两次 Oracle 和 NOP 试验，要求参考解全过、空解全败。难度校验在此基础上使用指定 Harbor Agent 和基准模型多次试跑，按有效二值奖励计算通过率，默认保留 20%–80%。动态阶段需要 `harbor` 和 `docker` 在工作台进程的 PATH 中，基准模型凭据由所选 Harbor Agent 的环境配置提供。清洗产物为 `harbor-cleaned.zip` 和 `harbor-summary.json`，汇总会注明实际完成的校验级别。 [Harbor 原生任务格式](https://docs.harborframework.com/tasks/overview) · [运行 Harbor 作业](https://docs.harborframework.com/jobs/run-a-job)
+- **生成格式**可单选 SFT、单选 Harbor 或同时选择。直接生成 SFT 时，`train.jsonl` 是训练文件；`val.jsonl` 优先按提交时间切分（最近窗口为 eval），无日期时按独立提交分组另产出。SFT 的 `meta.labels` 保留 `estimated_difficulty`、`difficulty`、`evidence`、`split`。Harbor 生成产物是 `harbor-candidates.zip`；证据门禁通过后任务状态为 `docker-evidence`，并写入 F2P/P2P、NOP/ORACLE 奖励和 canary 结果。
+- **Harbor 运行环境**支持 Python 和有限的 Node 路线。Node 只打包能用原生 `node:test` 执行、且通过相对导入覆盖变更源码的 JS/TS 行为测试。对无扩展名导入，只有在 Git 快照中找到唯一目标时才封存解析映射。快照只包含所需源码，不使用工作树的 `node_modules`、忽略的锁文件或机器上的缓存。需要 React/TSX、外部依赖、路径别名、源码文本断言或浏览器的任务不会自动进入这条路线。生成阶段可自动注入 `pip install -e .`（`evidence.install: auto`）或自定义安装命令；运行阶段默认禁网。
+- **Harbor 清洗**接受工作台内的 Harbor ZIP、本地 ZIP 或本地任务目录。格式检查核对目录结构和 TOML。评测器校验通过 Harbor Docker 对同一任务分别进行两次 Oracle 和 NOP 试验，要求参考解全过、空解全败。难度校验在此基础上使用指定 Harbor Agent 和基准模型多次试跑，按有效二值奖励计算通过率。该路径仍需 `harbor` CLI；生成阶段的证据门禁不需要。 [Harbor 原生任务格式](https://docs.harborframework.com/tasks/overview) · [运行 Harbor 作业](https://docs.harborframework.com/jobs/run-a-job)
+
+### 证据门禁与难度筛查（新增）
+
+```bash
+# 对已有任务目录做证据门禁（只依赖 Docker）
+datagen verify workbench-runs/<id>/export/harbor_candidates --trials 2
+
+# 用目标模型采样测难度（llm_patch 或 command harness）
+datagen screen workbench-runs/<id>/export/harbor_candidates \
+  --solver llm_patch --model <model> --base-url <OpenAI-compatible-url> \
+  --api-key-env OPENAI_API_KEY --k 3
+
+# 查看静态/实测难度、证据与路由分布
+datagen stats workbench-runs/<id>
+```
+
+难度分档：`p=0 unsolved`、`0<p<0.25 hard`、`0.25≤p<0.75 medium`、`0.75≤p<1 easy`、`p=1 trivial`；`unsolved → reserve`、`trivial → sft_only`、其余 `rl`，基础设施错误不计入分母并标记 `unmeasured`，样本保留。阈值与路由可在 `screening.thresholds` / `screening.policy` 中覆盖。
 
 对标 Repo2RLEnv 的路线差异、测试级验收门槛和横向比较方法见 [Repo2RLEnv 对照与验收标准](REPO2RLENV-COMPARISON.md)。
 

@@ -71,30 +71,37 @@ class SFTJsonlExporter(Exporter):
                 yield row
 
     def export(self, samples: list[Sample], out_dir: Path) -> dict[str, Any]:
-        groups = {}
-        for sample in samples:
-            key = (sample.source.get("repo_url") or sample.source.get("repo_path")
-                   or sample.source.get("repo"), sample.source.get("commit") or sample.id)
-            rows = list(self._rows([sample]))
-            if rows:
-                groups.setdefault(key, []).extend(rows)
-        keys = list(groups)
-        random.Random(self.seed).shuffle(keys)
-        val_keys = set()
-        if len(keys) > 1 and self.val_ratio > 0:
-            target = sum(map(len, groups.values())) * self.val_ratio
-            first = min(keys, key=lambda key: abs(len(groups[key]) - target))
-            val_keys.add(first)
-            size = len(groups[first])
-            for key in keys:
-                if key in val_keys or len(val_keys) == len(keys) - 1:
-                    continue
-                new_size = size + len(groups[key])
-                if abs(new_size - target) < abs(size - target):
-                    val_keys.add(key)
-                    size = new_size
-        val = [row for key in keys if key in val_keys for row in groups[key]]
-        train = [row for key in keys if key not in val_keys for row in groups[key]]
+        explicit = any((sample.labels or {}).get("split") in ("train", "eval") for sample in samples)
+        if explicit:
+            train, val = [], []
+            for sample in samples:
+                rows = list(self._rows([sample]))
+                (val if (sample.labels or {}).get("split") == "eval" else train).extend(rows)
+        else:
+            groups = {}
+            for sample in samples:
+                key = (sample.source.get("repo_url") or sample.source.get("repo_path")
+                       or sample.source.get("repo"), sample.source.get("commit") or sample.id)
+                rows = list(self._rows([sample]))
+                if rows:
+                    groups.setdefault(key, []).extend(rows)
+            keys = list(groups)
+            random.Random(self.seed).shuffle(keys)
+            val_keys = set()
+            if len(keys) > 1 and self.val_ratio > 0:
+                target = sum(map(len, groups.values())) * self.val_ratio
+                first = min(keys, key=lambda key: abs(len(groups[key]) - target))
+                val_keys.add(first)
+                size = len(groups[first])
+                for key in keys:
+                    if key in val_keys or len(val_keys) == len(keys) - 1:
+                        continue
+                    new_size = size + len(groups[key])
+                    if abs(new_size - target) < abs(size - target):
+                        val_keys.add(key)
+                        size = new_size
+            val = [row for key in keys if key in val_keys for row in groups[key]]
+            train = [row for key in keys if key not in val_keys for row in groups[key]]
         out_dir.mkdir(parents=True, exist_ok=True)
         write_jsonl(out_dir / "train.jsonl", train)
         val_path = out_dir / "val.jsonl"

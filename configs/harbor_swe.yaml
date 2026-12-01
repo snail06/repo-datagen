@@ -1,51 +1,77 @@
-# 示例 3：生成 Harbor 任务集（提交记录 + bug 注入），含格式、判分、难度校验
+# 示例：生成 Harbor 任务集（提交回放 + Bug 注入），带 Docker 证据门禁与难度筛查。
+#
+# 生成阶段已经内置：意图过滤、关联测试定位、F2P/P2P 证据、部分/噪声 canary、
+# 目标模型 k 次采样难度、文件/函数去重、题面语义去重、时间切分。
 name: harbor_swe
 output_dir: outputs
 
+plugins:
+  - datagen.generators.workbench
+  - datagen.exporters.harbor_candidates
+  - datagen.processors.workbench_quality
+  - datagen.processors.governance
+
 llms:
-  generator:
+  generator:                       # 题面改写/复核（可选）
     model: gpt-4o
     api_key_env: OPENAI_API_KEY
-
-sandbox:
-  enabled: true
-  network: none
+  solver:                          # 难度筛查（可选）；与 generator 可用同一端点
+    model: gpt-4o
+    api_key_env: OPENAI_API_KEY
 
 sources:
   - type: git
     repos:
-      - url: https://github.com/your-org/your-repo.git
-        ref: main
-        test_cmd: "pytest -x -q"
+      - path: /path/to/your/repo    # 本地仓库；远程用 url + ref
+        ref: HEAD
+        test_cmd: "python -m pytest -q"
 
 generators:
-  - type: commit_history
-    tasks: [code_edit]
-    require_tests: true          # 只要同时修改了测试的 commit
-  - type: bug_injection
-    llm: generator
-    max_per_repo: 100
+  - type: workbench_commits
+    limit: 20
+    test_cmd: "python -m pytest -q"
+    harbor_only: true              # 只保留能进 Harbor 的提交
+    require_fix: true              # 只取 fix/regression 意图
+    require_new_test: false        # 有变更测试即可（Harbor 会再验证 F2P/P2P）
+    max_per_module: 3
+  - type: workbench_mutations
+    limit: 20
+    test_cmd: "python -m pytest -q"
+    max_per_file: 1
+    exclude_external: true         # 跳过 UI/DB/网络/外部服务测试
+    min_related_tests: 1
 
 processors:
-  - type: length_filter
-  - type: secret_filter
-  - type: exact_dedup
-  - type: harbor_format_check    # 静态格式校验 + 指令泄露检查
-  - type: grading_check          # 空解失败 / 正解通过 / flaky 检测
-    image: python:3.11-slim
-    setup_cmd: "pip install -e . -q"
-    repeats: 3
-  - type: agent_calibration      # 多 Agent 多次运行求通过率（命令模板按 Harbor 版本调整）
-    attempts: 4
-    agents:
-      - {name: small, agent: terminus-2, model: openai/gpt-4o-mini}
-      - {name: large, agent: terminus-2, model: openai/gpt-4o}
-  - type: difficulty_filter
-    key: agent_pass_rate
-    min_rate: 0.0
-    max_rate: 0.95
+  - type: workbench_quality        # 静态题面检查 + 可选模型改写/复核
+    model_budget: 20
+    harbor_only: true
+  - type: file_function_dedup
+    max_per_file: 1
+  - type: instruction_jaccard_dedup
+    threshold: 0.82
+  - type: time_split
+    recent_days: 90
 
 exporters:
-  - type: harbor
-    base_image: python:3.11-slim
-    setup_cmd: "pip install -e . -q"
+  - type: harbor_candidates
+    runner: pytest
+    install: auto                  # none | auto | "<pip install ...>"
+    evidence:
+      mode: docker                 # off | static | docker
+      trials: 2
+      timeout: 600
+      canaries: true
+      require_p2p: true
+      allow_external: false
+    screening:
+      enabled: true
+      k: 3
+      solver: llm_patch            # llm_patch | command
+      llm: solver
+      max_tasks: 50
+      thresholds: {hard: 0.25, medium: 0.75}
+      policy: {unsolved: reserve, trivial: sft_only}
+    selection:
+      target: 20
+      module_max: 2
+      operator_max: 5

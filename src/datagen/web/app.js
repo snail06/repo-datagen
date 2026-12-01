@@ -53,6 +53,7 @@ function updateForm() {
   const outputs = new FormData(form).getAll("outputs");
   $("generate-runner-field").hidden = !outputs.includes("harbor");
   $("generate-verify-field").hidden = !outputs.includes("harbor");
+  $("generate-evidence-fields").hidden = !outputs.includes("harbor");
   const sources = {demo: "内置示例", local: "本地 Git", remote: "远程 Git"};
   drawMetadata($("config-summary"), [
     ["仓库来源", sources[source.value]],
@@ -775,6 +776,11 @@ form.addEventListener("submit", (event) => {
     strategies: data.getAll("strategies"), difficulty: data.get("difficulty"),
     outputs: data.getAll("outputs"), runner: data.get("runner"),
     verify_harbor: data.has("verify_harbor"),
+    evidence_mode: data.has("verify_harbor") ? "docker" : "static",
+    evidence_trials: Number(data.get("evidence_trials") || 2),
+    screen_difficulty: data.has("screen_difficulty"),
+    screen_k: Number(data.get("screen_k") || 3),
+    selection_target: data.get("selection_target") ? Number(data.get("selection_target")) : null,
     extra_extensions: data.get("extra_extensions"),
     generator_model: data.get("generator_model"), generator_url: data.get("generator_url"),
     generator_env: data.get("generator_env"), model_budget: Number(data.get("model_budget")),

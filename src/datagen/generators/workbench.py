@@ -15,7 +15,9 @@ from pathlib import PurePosixPath
 from datagen.core.base import Generator
 from datagen.core.registry import register
 from datagen.core.schema import Sample
+from datagen.evidence.classify import blocking_flags, classify_test_environment
 from datagen.exporters.node_runtime import node_test_targets
+from datagen.generation.commit_filter import commit_intent, complexity_v2, eligible_commit
 from datagen.generators.repository_languages import source_language, support_file, test_path, test_symbols
 from datagen.generators.task_model import TaskModel
 from datagen.sources.git_repo import is_test_path
@@ -134,7 +136,8 @@ def file_delta(path, before, after, test=False):
 @register("generator", "workbench_commits")
 class WorkbenchCommits(Generator):
     def __init__(self, ctx, limit, test_cmd=None, difficulty="any", include_reversions=False,
-                 include_commits=True, model_budget=20, extra_extensions=(), harbor_only=False, defer_model=False):
+                 include_commits=True, model_budget=20, extra_extensions=(), harbor_only=False, defer_model=False,
+                 require_fix=False, min_changed_lines=3, require_new_test=False, max_per_module=3):
         super().__init__(ctx)
         self.limit, self.test_cmd = limit, test_cmd
         self.difficulty, self.include_reversions, self.include_commits = difficulty, include_reversions, include_commits
@@ -142,12 +145,17 @@ class WorkbenchCommits(Generator):
         self.extra_extensions = set(extra_extensions)
         self.harbor_only = harbor_only
         self.defer_model = defer_model
+        self.require_fix = require_fix
+        self.min_changed_lines = min_changed_lines
+        self.require_new_test = require_new_test
+        self.max_per_module = max_per_module
         self.skipped_commits = Counter()
 
     def generate(self, snap):
         produced = 0
         # Leave room in the workbench's 64 MiB input limit for synthetic samples.
         remaining_bytes = 44 * 1024 * 1024
+        module_counts = Counter()
         # Scan more history than the requested output cap when difficulty filters are active.
         for entry in git_output(snap.path, "rev-list", "--parents", "--no-merges",
                                 f"--max-count={min(1000, max(30, self.limit * 8))}", snap.commit).splitlines():
@@ -158,6 +166,9 @@ class WorkbenchCommits(Generator):
             message = git_output(snap.path, "show", "-s", "--format=%B", commit).strip()
             if not 10 <= len(message) <= 4000 or SECURITY_FIX.search(message):
                 self.skipped_commits["commit_message"] += 1
+                continue
+            if commit_intent(message) == "chore":
+                self.skipped_commits["intent:chore"] += 1
                 continue
             change_list = git_output(snap.path, "diff", "--name-status", "-z", "--no-renames",
                                      parent, commit, "--").rstrip("\0").split("\0")
@@ -180,6 +191,9 @@ class WorkbenchCommits(Generator):
             sources = [p for p in code if languages[p]]
             if not sources or len(code) > 7 or not any(statuses[p] != "A" for p in sources):
                 self.skipped_commits["source_scope"] += 1
+                continue
+            if self.require_new_test and not test_paths:
+                self.skipped_commits["no_test_change"] += 1
                 continue
             try:
                 patch = git_output(snap.path, "diff", "--no-ext-diff", "--no-textconv",
@@ -214,7 +228,19 @@ class WorkbenchCommits(Generator):
             changed_tests = {p: names for p, (changed, names) in test_deltas.items() if changed and
                              (not p.endswith(".py") or any(name.rsplit(".", 1)[-1].startswith("test")
                                                            for name in names))}
-            estimate = complexity(patch, code, tests)
+            changed_lines = sum(line[:1] in {"+", "-"} and not line.startswith(("+++", "---"))
+                                for line in patch.splitlines())
+            hunks = sum(line.startswith("@@ ") for line in patch.splitlines())
+            ok, reason = eligible_commit(
+                message, changed_lines=changed_lines, files=len(sources), hunks=hunks,
+                has_tests=bool(test_paths), require_fix=self.require_fix,
+                min_changed_lines=self.min_changed_lines, require_new_test=self.require_new_test)
+            if not ok:
+                self.skipped_commits[reason] += 1
+                continue
+            estimate = complexity_v2(
+                patch, code, tests, message=message,
+                changed_symbols=sum(len(names) for _, names in deltas.values()))
             if self.difficulty not in ("any", estimate["level"]):
                 self.skipped_commits["difficulty"] += 1
                 continue
@@ -227,7 +253,13 @@ class WorkbenchCommits(Generator):
             if self.harbor_only and not verifier:
                 self.skipped_commits["harbor_no_supported_tests"] += 1
                 continue
+            module = sources[0].split("/", 1)[0]
+            if module_counts[module] >= self.max_per_module:
+                self.skipped_commits["module_quota"] += 1
+                continue
+            commit_date = git_output(snap.path, "show", "-s", "--format=%cI", commit).strip()
             provenance = source(snap, commit, self.plugin_name, parent)
+            provenance["date"] = commit_date
             is_regression = self.include_reversions and changed_tests and re.search(
                 r"\b(fix(?:es|ed)?|correct(?:s|ed)?|regression|repair(?:s|ed)?)\b|修复|纠正",
                 message, re.IGNORECASE)
@@ -245,7 +277,8 @@ class WorkbenchCommits(Generator):
             )
             if proposal:
                 _, problem = proposal
-            labels = {"estimated_difficulty": estimate, "generation_model": model_status,
+            labels = {"estimated_difficulty": estimate, "complexity_v2": estimate,
+                      "generation_model": model_status,
                       "languages": sorted({languages[p] for p in sources}),
                       "commit_evidence": {"changed_symbols": {p: names for p, (_, names) in deltas.items()},
                                           "changed_test_symbols": changed_tests, "issue_refs": issue_refs}}
@@ -266,6 +299,7 @@ class WorkbenchCommits(Generator):
                 self.skipped_commits["dataset_budget"] += 1
                 return
             yield from batch
+            module_counts[module] += 1
             produced += 1
             if produced >= self.limit:
                 return
@@ -301,9 +335,12 @@ def mutation_options(function):
 
 def test_symbol_index(snap, paths):
     index = {}
+    texts = {}
     for path in paths:
+        code = read_blob(snap.path, snap.commit, path) or ""
+        texts[path] = code
         try:
-            tree = ast.parse(read_blob(snap.path, snap.commit, path) or "")
+            tree = ast.parse(code)
         except (SyntaxError, ValueError):
             continue
         for name, node in symbols(tree):
@@ -313,7 +350,7 @@ def test_symbol_index(snap, paths):
                 target = call.id if isinstance(call, ast.Name) else call.attr if isinstance(call, ast.Attribute) else None
                 if target:
                     index.setdefault(target, set()).add(f"{path}::{name}")
-    return index
+    return index, texts
 
 
 def render_mutation(code, path, node, replacement):
@@ -343,20 +380,29 @@ def render_mutation(code, path, node, replacement):
 class WorkbenchMutations(Generator):
     """Generate one local functional mutation per eligible function."""
 
-    def __init__(self, ctx, limit, difficulty="any", model_budget=20, defer_model=False):
+    def __init__(self, ctx, limit, difficulty="any", model_budget=20, defer_model=False,
+                 test_cmd=None, max_per_file=1, exclude_external=True, min_related_tests=1):
         super().__init__(ctx)
         self.limit, self.difficulty = limit, difficulty
         self.model = TaskModel(ctx, model_budget)
         self.defer_model = defer_model
+        self.test_cmd = test_cmd
+        self.max_per_file = max(1, int(max_per_file))
+        self.exclude_external = exclude_external
+        self.min_related_tests = max(0, int(min_related_tests))
 
     def generate(self, snap):
-        if self.difficulty == "hard":
-            return
         paths = [p for p in files(snap.path, "ls-tree", "-r", "--name-only", "-z", snap.commit)
                  if p.endswith(".py")]
-        index = test_symbol_index(snap, [p for p in paths if is_test_path(p)][:80])
+        index, test_texts = test_symbol_index(snap, [p for p in paths if is_test_path(p)][:400])
+        allowed_tests = set(test_texts)
+        if self.exclude_external:
+            for path in list(allowed_tests):
+                flags = blocking_flags(classify_test_environment({path: test_texts[path]}), False)
+                if flags:
+                    allowed_tests.discard(path)
         targets = []
-        for path in [p for p in paths if not is_test_path(p) and not SENSITIVE.search(p)][:150]:
+        for path in [p for p in paths if not is_test_path(p) and not SENSITIVE.search(p)][:200]:
             code = read_blob(snap.path, snap.commit, path)
             if not code:
                 continue
@@ -368,14 +414,19 @@ class WorkbenchMutations(Generator):
                 snippet = ast.get_source_segment(code, node)
                 if node.decorator_list or not snippet or SENSITIVE.search(snippet):
                     continue
-                related = sorted(index.get(node.name, ()))[:5]
+                related = [test_id for test_id in sorted(index.get(node.name, ()))
+                           if test_id.split("::", 1)[0] in allowed_tests][:5]
                 doc = (ast.get_docstring(node) or "").splitlines()
                 contract = doc[0].strip()[:300] if doc else ""
                 if not related and not contract:
                     continue
+                if self.test_cmd and len(related) < self.min_related_tests:
+                    continue
                 branches = sum(isinstance(part, (ast.If, ast.IfExp, ast.For, ast.While, ast.Match, ast.Try))
                                for part in ast.walk(node))
-                level = "medium" if branches >= 2 or (branches and node.end_lineno - node.lineno >= 10) else "easy"
+                lines = node.end_lineno - node.lineno + 1
+                level = ("hard" if branches >= 3 or (branches >= 2 and len(related) >= 2 and lines >= 18)
+                         else "medium" if branches >= 2 or (branches and lines >= 10) else "easy")
                 if self.difficulty not in ("any", level):
                     continue
                 options = []
@@ -389,9 +440,13 @@ class WorkbenchMutations(Generator):
                         operators.add(op)
                 if options:
                     targets.append((path, name, contract, related, branches, level, code, options))
-        targets.sort(key=lambda item: (not item[3], not item[2], item[0], item[1]))
+        targets.sort(key=lambda item: (-len(item[3]), -item[4], item[0], item[1]))
         counts = {operator: 0 for operator in ("comparison_boundary", "arithmetic_operator", "integer_offset")}
+        per_file = Counter()
+        commit_date = git_output(snap.path, "show", "-s", "--format=%cI", snap.commit).strip()
         for path, name, contract, related, branches, level, code, options in targets[:self.limit]:
+            if per_file[path] >= self.max_per_file:
+                continue
             choice = min(range(len(options)), key=lambda i: (counts[options[i][0]], i))
             evidence = {"function": name, "contract": contract, "related_tests": related,
                         "choices": [{"choice": i, "operator": op,
@@ -402,23 +457,32 @@ class WorkbenchMutations(Generator):
                 evidence, set(range(len(options))),
                 [item["original_expression"] or "" for item in evidence["choices"]],
             )
-            problem = f"修复 {PurePosixPath(path).name} 中 {name} 的计算结果，并保持其他行为一致。"
+            problem = "仓库中有一处计算结果与预期不符，请定位并修复，使相关测试恢复通过，同时保持其他行为一致。"
             if contract:
                 problem += f" 函数约定：{contract}"
-            if related:
-                problem += " 相关仓库测试：" + "、".join(related) + "。"
             if proposal:
                 choice, problem = proposal
             op, target, replacement = options[choice]
             buggy, patch = render_mutation(code, path, target, replacement)
             counts[op] += 1
-            estimate = {**complexity(patch, [path], {}), "level": level, "branches": branches,
-                        "method": "mutation_context_v1"}
+            per_file[path] += 1
+            related_files = sorted({test_id.split("::", 1)[0] for test_id in related})
+            test_files = {test_path: test_texts[test_path] for test_path in related_files}
+            context = {"buggy_files": {path: buggy}, "function": name}
+            if test_files:
+                context["test_files_after"] = test_files
+            verifier = {"type": "tests", "test_cmd": self.test_cmd} if self.test_cmd and test_files else None
+            estimate = {**complexity_v2(patch, [path], test_files), "level": level,
+                        "branches": branches, "method": "mutation_context_v1"}
+            provenance = source(snap, snap.commit, self.plugin_name)
+            provenance["date"] = commit_date
             yield candidate(
                 kind="bug_fix", problem=problem, reference=patch,
-                context={"buggy_files": {path: buggy}, "function": name},
-                source=source(snap, snap.commit, self.plugin_name),
+                context=context,
+                source=provenance,
                 labels={"verification": "synthetic_unverified", "estimated_difficulty": estimate,
-                        "mutation_operator": op, "related_test_symbols": related,
+                        "complexity_v2": estimate, "mutation_operator": op,
+                        "related_test_symbols": related, "languages": ["Python"],
                         "generation_model": model_status},
+                verifier=verifier,
             )

@@ -12,6 +12,9 @@ from datagen.core.registry import register
 from datagen.dataset_jobs import check_patch
 from datagen.exporters.harbor_candidates import node_task_plan, task_instruction
 from datagen.processors.basic import EMAIL, LengthFilter, PythonSyntaxCheck, SecretFilter
+from datagen.quality.instruction import assess_instruction
+
+INFRA_STATUSES = {"service_unavailable", "budget_exhausted", "service_error", "missing_api_key"}
 
 
 @register("processor", "workbench_quality")
@@ -58,6 +61,11 @@ class WorkbenchQuality(Processor):
         self.results[status] += 1
         sample.labels["generation_quality"] = {"status": status, "model": self.spec["model"] if self.spec else None,
                                                 "scores": scores, "repaired": repaired}
+        if status in INFRA_STATUSES:
+            # A provider outage must not erase a statically valid candidate.
+            sample.labels.setdefault("instruction_quality", {})
+            sample.labels["instruction_quality"].update(fallback=True, reason=status)
+            return
         if status not in ("static_pass", "model_pass"):
             sample.drop(f"quality:{status}")
 
@@ -98,6 +106,15 @@ class WorkbenchQuality(Processor):
             try:
                 sample.problem = task_instruction(sample)
             except ValueError:
+                review_code = "leak"
+                if not attempt:
+                    continue
+                sample.problem = original
+                return self.complete(sample, "instruction_leak")
+            problems = assess_instruction(sample.problem, sample, min_chars=24,
+                                          require_expected=False)
+            if any(item.startswith(("instruction_leaks", "instruction_contains"))
+                   for item in problems):
                 review_code = "leak"
                 if not attempt:
                     continue
@@ -149,7 +166,7 @@ class WorkbenchQuality(Processor):
         if self.harbor_only and (sample.verifier or {}).get("runtime") == "node-native":
             try:
                 node_task_plan(sample)
-            except ValueError as error:
+            except (ValueError, KeyError) as error:
                 reason = str(error)
                 return sample.drop("harbor_preflight:" + reason if re.fullmatch(r"[a-z_]+", reason)
                                    else "harbor_preflight:invalid_snapshot")
@@ -164,4 +181,14 @@ class WorkbenchQuality(Processor):
                 return self.complete(sample, "instruction_leak")
             if not any(char.isalpha() for char in sample.problem):
                 return self.complete(sample, "insufficient_intent")
+            problems = assess_instruction(sample.problem, sample, min_chars=40,
+                                          require_expected=False)
+            hard = [item for item in problems
+                    if item.startswith(("instruction_contains_diff", "instruction_contains_commit_hash"))]
+            if hard:
+                return self.complete(sample, hard[0])
+            sample.labels["instruction_quality"] = {
+                "status": "pass" if not problems else "review",
+                "errors": problems,
+            }
             self.complete(sample, "static_pass")

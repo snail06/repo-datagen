@@ -63,7 +63,7 @@ if [ $? -eq 0 ]; then echo 1 > {reward}; else echo 0 > {reward}; fi
 
 SOLVE_SH = """#!/bin/bash
 cd /workspace
-git apply <<'DATAGEN_PATCH'
+git apply --unidiff-zero <<'DATAGEN_PATCH'
 {patch}
 DATAGEN_PATCH
 """

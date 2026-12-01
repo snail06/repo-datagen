@@ -14,7 +14,7 @@ def record(outcomes, test_id, status):
         outcomes[test_id] = status
 
 
-def run_unittest(workspace, outcomes):
+def run_unittest(workspace, outcomes, targets=()):
     class Result(unittest.TextTestResult):
         def stopTest(self, case):
             module = sys.modules.get(type(case).__module__)
@@ -39,14 +39,22 @@ def run_unittest(workspace, outcomes):
             super().stopTest(case)
 
     loader = unittest.TestLoader()
-    suite = loader.discover(str(workspace))
+    suite = unittest.TestSuite()
+    selected = [target for target in targets if (workspace / target).is_file()]
+    if selected:
+        for target in selected:
+            path = workspace / target
+            suite.addTests(loader.discover(str(path.parent), pattern=path.name,
+                                           top_level_dir=str(workspace)))
+    else:
+        suite = loader.discover(str(workspace))
     result = unittest.TextTestRunner(resultclass=Result, verbosity=2).run(suite)
     if loader.errors or result.errors or result.unexpectedSuccesses:
         return 2
     return 0 if result.wasSuccessful() else 1
 
 
-def run_pytest(workspace, outcomes):
+def run_pytest(workspace, outcomes, targets=()):
     import pytest
 
     class Recorder:
@@ -58,7 +66,8 @@ def run_pytest(workspace, outcomes):
             elif report.when == "call":
                 record(outcomes, report.nodeid, "fail" if report.failed else "pass")
 
-    return int(pytest.main(["-q", "--rootdir", str(workspace)], plugins=[Recorder()]))
+    selected = [target for target in targets if (workspace / target).is_file()]
+    return int(pytest.main(["-q", "--rootdir", str(workspace), *selected], plugins=[Recorder()]))
 
 
 def run_node(workspace, outcomes, targets, import_map):
@@ -92,7 +101,8 @@ def verify(spec, workspace, directory):
     if spec["runner"] == "node-native":
         code = run_node(workspace, outcomes, sorted(expected), spec.get("import_map", {}))
     else:
-        code = {"unittest": run_unittest, "pytest": run_pytest}[spec["runner"]](workspace, outcomes)
+        code = {"unittest": run_unittest, "pytest": run_pytest}[spec["runner"]](
+            workspace, outcomes, sorted(expected))
     executed = {name.split("::", 1)[0] for name, status in outcomes.items() if status in ("pass", "fail")}
     missing = expected - executed
     valid = bool(expected and not missing and code in (0, 1) and "error" not in outcomes.values())

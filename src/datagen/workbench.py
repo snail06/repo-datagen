@@ -20,14 +20,17 @@ from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from datagen.core.pipeline import Pipeline
+from datagen.core.schema import Sample
 from datagen.dataset_jobs import LEVELS, clean_config, clean_dataset, input_rows, model_config, test_command
 from datagen.generators.workbench import git_output
 from datagen.harbor_jobs import clean_harbor, harbor_clean_config
+from datagen.reporting import write_reports
 
 ASSETS = Path(__file__).with_name("web")
 ID = re.compile(r"[a-f0-9]{32}")
 ARTIFACTS = {
     "generated.jsonl": "generated.jsonl",
+    "final.jsonl": "final.jsonl",
     "cleaned.jsonl": "cleaned.jsonl",
     "train.jsonl": "export/sft_jsonl/train.jsonl",
     "val.jsonl": "export/sft_jsonl/val.jsonl",
@@ -36,7 +39,10 @@ ARTIFACTS = {
     "harbor-cleaned.zip": "harbor-cleaned.zip",
     "harbor-summary.json": "export/harbor_cleaned/dataset_summary.json",
     "report.json": "report.json",
+    "stats.json": "stats.json",
+    "manifest.json": "manifest.json",
     "dropped.jsonl": "dropped.jsonl",
+    "rejected.jsonl": "rejected.jsonl",
 }
 
 
@@ -79,6 +85,51 @@ def preview_zip(path, task=None):
             if basename == "task.toml":
                 tasks.add(prefix)
         return dict(task_count=len(tasks), tasks=sorted(tasks)[:30])
+
+
+def evidence_config(data, outputs):
+    mode = data.get("evidence_mode")
+    if mode is None:
+        mode = "docker" if "harbor" in outputs and shutil.which("docker") else "static"
+    if mode not in ("off", "static", "docker"):
+        raise ValueError("证据校验模式必须是 off、static 或 docker")
+    trials = data.get("evidence_trials", 2)
+    if type(trials) is not int or not 1 <= trials <= 5:
+        raise ValueError("证据重复次数须为 1 至 5")
+    timeout = data.get("evidence_timeout", 600)
+    if type(timeout) is not int or not 30 <= timeout <= 7200:
+        raise ValueError("证据超时须为 30 至 7200 秒")
+    install = data.get("evidence_install", "auto")
+    if not isinstance(install, str) or len(install) > 500:
+        raise ValueError("依赖安装命令无效")
+    return {"mode": mode, "trials": trials, "timeout": timeout, "canaries": True,
+            "require_p2p": data.get("require_p2p", True) is not False,
+            "allow_external": data.get("allow_external") is True,
+            "install": install or "none",
+            "min_valid": trials}
+
+
+def screening_config(data, outputs, generator_model):
+    enabled = bool(data.get("screen_difficulty")) and "harbor" in outputs
+    if enabled and not generator_model:
+        raise ValueError("启用难度筛查需要填写生成模型（用于求解器）")
+    k = data.get("screen_k", 3)
+    if type(k) is not int or not 1 <= k <= 10:
+        raise ValueError("难度采样次数须为 1 至 10")
+    return {"enabled": enabled, "k": k, "solver": "llm_patch", "llm": "solver",
+            "temperature": 0.2, "min_valid": 1, "max_tasks": data.get("screen_max_tasks", 50),
+            "thresholds": {"hard": 0.25, "medium": 0.75},
+            "policy": {"unsolved": "reserve", "trivial": "sft_only"}}
+
+
+def selection_config(data):
+    target = data.get("selection_target")
+    if target is not None and (type(target) is not int or not 1 <= target <= 1000):
+        raise ValueError("目标任务数须为 1 至 1000")
+    module_max = data.get("module_max", 2)
+    if type(module_max) is not int or not 1 <= module_max <= 20:
+        raise ValueError("单模块上限须为 1 至 20")
+    return {"target": target, "module_max": module_max, "operator_max": 5}
 
 
 def clean_request(data):
@@ -137,11 +188,16 @@ def clean_request(data):
     model_budget = data.get("model_budget", 20)
     if type(model_budget) is not int or not 1 <= model_budget <= 100:
         raise ValueError("每条生成路线的模型调用上限须为 1 至 100")
+    outputs = list(dict.fromkeys(outputs))
+    evidence = evidence_config(data, outputs)
+    screening = screening_config(data, outputs, generator_model)
+    selection = selection_config(data)
     return dict(operation="generate", name=name.strip(), source=source, location=location if source != "demo" else "",
                 ref=ref if source != "demo" else "HEAD", limit=limit, strategies=list(dict.fromkeys(strategies)),
                 difficulty=difficulty, runner=runner, generator_model=generator_model, model_budget=model_budget,
-                extra_extensions=extra_extensions, outputs=list(dict.fromkeys(outputs)),
-                verify_harbor="harbor" in outputs and data.get("verify_harbor") is True)
+                extra_extensions=extra_extensions, outputs=outputs,
+                evidence=evidence, screening=screening, selection=selection,
+                verify_harbor=evidence["mode"] == "docker" and "harbor" in outputs)
 
 
 def make_demo(path):
@@ -220,25 +276,42 @@ def generation_config(root, config, path, commit):
                        "test_cmd": test_command(config["runner"]),
                        "defer_model": True,
                        "harbor_only": harbor_only,
+                       "require_fix": harbor_only,
+                       "max_per_module": 3,
                        "extra_extensions": config.get("extra_extensions", []),
                        "include_reversions": mutations, "include_commits": history})
-    if mutations and config["difficulty"] != "hard" and not harbor_only:
-        generators.append({"type": "workbench_mutations", **tuning, "defer_model": True})
+    if mutations:
+        generators.append({"type": "workbench_mutations", **tuning, "defer_model": True,
+                           "test_cmd": test_command(config["runner"]),
+                           "max_per_file": 1, "exclude_external": True,
+                           "min_related_tests": 1})
     repo = {"path": str(path), "ref": commit, "name": "pricing-demo" if config["source"] == "demo" else path.name}
     if config["source"] == "remote":
         repo["url"] = config["location"]
     exporters = []
-    if "sft" in outputs:
-        exporters.append(dict(type="sft_jsonl", include_meta=False, reasoning="drop", val_ratio=0))
     if "harbor" in outputs:
-        exporters.append(dict(type="harbor_candidates", runner=config["runner"]))
+        exporters.append(dict(type="harbor_candidates", runner=config["runner"],
+                              evidence=config.get("evidence", {"mode": "static"}),
+                              screening=config.get("screening", {}),
+                              selection=config.get("selection", {}),
+                              install=config.get("evidence", {}).get("install", "auto")))
+    if "sft" in outputs:
+        exporters.append(dict(type="sft_jsonl", include_meta=True, reasoning="drop", val_ratio=0.05))
+    processors = [{"type": "workbench_quality", "model_budget": config.get("model_budget", 20),
+                   "harbor_only": harbor_only},
+                  {"type": "file_function_dedup", "max_per_file": 1},
+                  {"type": "instruction_jaccard_dedup", "threshold": 0.82},
+                  {"type": "time_split", "recent_days": 90}]
+    llms = {}
+    if config.get("generator_model"):
+        llms["generator"] = config["generator_model"]
+        if config.get("screening", {}).get("enabled"):
+            llms["solver"] = config["generator_model"]
     return dict(name=root.name, output_dir=str(root.parent), resume=False,
                 plugins=["datagen.generators.workbench", "datagen.exporters.harbor_candidates",
-                         "datagen.processors.workbench_quality"],
+                         "datagen.processors.workbench_quality", "datagen.processors.governance"],
                 sources=[{"type": "git", "repos": [repo]}], generators=generators, exporters=exporters,
-                processors=[{"type": "workbench_quality", "model_budget": config.get("model_budget", 20),
-                             "harbor_only": harbor_only}],
-                llms={"generator": config["generator_model"]} if config.get("generator_model") else {})
+                processors=processors, llms=llms)
 
 
 class Runs:
@@ -303,8 +376,25 @@ class Runs:
                 raw = root / "generated.jsonl"
                 (root / "checkpoints" / "00_generate.jsonl").replace(raw)
                 rows, digest = input_rows(raw)
-                report.update(dataset_sha256=digest, count=len(rows),
-                              difficulties=dict(Counter(s["labels"]["estimated_difficulty"]["level"] for s in rows)),
+                generated_count = len(rows)
+                final = root / "final.jsonl"
+                if final.is_file():
+                    rows, _ = input_rows(final)
+                samples = [Sample.from_dict(row) for row in rows]
+                report.update(dataset_sha256=digest, count=generated_count,
+                              difficulties=dict(Counter(
+                                  (s.get("labels", {}).get("estimated_difficulty") or {}).get("level", "unknown")
+                                  for s in rows)),
+                              measured_difficulties=dict(Counter(
+                                  (s.get("labels", {}).get("difficulty") or {}).get("level", "unmeasured")
+                                  for s in rows)),
+                              routes=dict(Counter(
+                                  (s.get("labels", {}).get("difficulty") or {}).get("policy", "unmeasured")
+                                  for s in rows)),
+                              evidence=dict(Counter(
+                                  (s.get("labels", {}).get("evidence") or {}).get("status", "none")
+                                  for s in rows)),
+                              splits=dict(Counter(s.get("labels", {}).get("split", "unassigned") for s in rows)),
                               kinds=dict(Counter(s["kind"] for s in rows)),
                               languages=dict(Counter(language for s in rows for language in s["labels"].get("languages", []))),
                               skipped_commits=dict(pipeline.generators[0].skipped_commits),
@@ -313,25 +403,23 @@ class Runs:
                               generation_quality={"model": config.get("generator_model", {}).get("model")
                                                   if config.get("generator_model") else None,
                                                   "calls": dict(quality.calls), "decisions": dict(quality.results)})
-                if config.get("verify_harbor"):
-                    harbor = report["exports"].get("harbor_candidates", {})
-                    if not harbor.get("num_tasks"):
-                        report["harbor_verification"] = {"status": "no_candidates"}
-                    elif not shutil.which("harbor") or not shutil.which("docker"):
-                        report["harbor_verification"] = {"status": "runtime_unavailable"}
-                    else:
-                        quality_config = {"harbor_mode": "grader", "require_test_evidence": True}
-                        try:
-                            verified = clean_harbor(root, root / "export" / "harbor_candidates", quality_config,
-                                                    lambda stages: progress(report["funnel"] + stages))
-                            report["exports"].update(verified["exports"])
-                            report["funnel"].extend(verified["funnel"])
-                            report["harbor_verification"] = {
-                                "status": "verified" if verified["count"] else "no_verified_tasks",
-                                "count": verified["count"], "drop_reasons": verified["drop_reasons"],
-                            }
-                        except (ValueError, OSError, subprocess.SubprocessError):
-                            report["harbor_verification"] = {"status": "runtime_failed"}
+                report["stats"] = write_reports(root, samples, name=config["name"],
+                                                config={"source": config["source"], "ref": config["ref"],
+                                                        "strategies": config["strategies"],
+                                                        "outputs": config["outputs"],
+                                                        "evidence": config.get("evidence"),
+                                                        "screening": config.get("screening")},
+                                                source_head=commit)
+                harbor = report["exports"].get("harbor_candidates", {})
+                if harbor:
+                    report["harbor_verification"] = {
+                        "status": ("verified" if harbor.get("verification") == "docker-evidence"
+                                   else "static-only") if harbor.get("num_tasks") else "no_candidates",
+                        "count": harbor.get("num_tasks", 0),
+                        "num_rl": harbor.get("num_rl", 0),
+                        "routes": harbor.get("routes", {}),
+                        "drop_reasons": harbor.get("skipped", {}),
+                    }
             else:
                 source_id = config["input_id"]
                 input_format = config.get("input_format", "jsonl")

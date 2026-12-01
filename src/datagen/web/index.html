@@ -61,7 +61,15 @@
               <label class="option"><input type="checkbox" name="outputs" value="harbor"><span><strong>Harbor 任务包</strong><small>包含环境、参考解和测试的任务目录</small></span></label>
             </div>
             <label id="generate-runner-field" class="field" hidden>Harbor Python 测试运行器<select name="runner"><option>unittest</option><option>pytest</option></select></label>
-            <label id="generate-verify-field" class="simple" hidden><input type="checkbox" name="verify_harbor">信任此仓库，打包后用 Harbor Docker 动态验收</label>
+            <label id="generate-verify-field" class="simple" hidden><input type="checkbox" name="verify_harbor" checked>Docker 证据校验：NOP/ORACLE 对照、逐测试 F2P/P2P、部分补丁与噪声 canary</label>
+            <div id="generate-evidence-fields" hidden>
+              <div class="field-row">
+                <label class="field">证据重复次数<input name="evidence_trials" type="number" min="1" max="5" value="2"></label>
+                <label class="field">难度采样次数（k）<input name="screen_k" type="number" min="1" max="10" value="3"></label>
+              </div>
+              <label class="simple"><input type="checkbox" name="screen_difficulty">按目标模型采样测难度；服务不可用时标记 unmeasured 而不是丢弃</label>
+              <label class="field">目标任务数（可选）<input name="selection_target" type="number" min="1" max="1000" placeholder="留空不限制"></label>
+            </div>
           </fieldset>
           <label class="field">自定义源码后缀（可选）<input name="extra_extensions" maxlength="240" placeholder=".foo,.bar"></label>
           <details>

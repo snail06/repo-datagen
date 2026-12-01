@@ -86,6 +86,8 @@ class Pipeline:
         for exp in self.exporters:
             exports[exp.plugin_name] = exp.export(alive, self.out / "export" / exp.plugin_name)
 
+        # Exporters attach evidence/difficulty/split labels; persist the enriched view.
+        write_jsonl(self.out / "final.jsonl", (s.to_dict() for s in samples))
         write_jsonl(self.out / "dropped.jsonl",
                     ({"id": s.id, "kind": s.kind, "reason": s.dropped, "source": s.source}
                      for s in samples if not s.alive))

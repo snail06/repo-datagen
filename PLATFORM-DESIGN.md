@@ -110,6 +110,8 @@ Checkpoint 键包含冻结输入、上游产物摘要、配置、插件版本，
 | P1 | 基础密钥扫描覆盖部分字段 | 扩大扫描范围并在模型调用、日志留存和发布前应用一致策略 |
 | P1 | Agent 结果解析与轨迹回流待补 | 固定版本增加轨迹适配，按试验 ID 关联奖励。保持 split 和工具消息顺序 |
 
+> **2026-12-01 已落地（P0 的一部分）**：新增 `evidence/` 与 `screening/` 两个包。Harbor 候选导出前直接构建任务镜像，跑 NOP/ORACLE 重复对照、逐测试 F2P/P2P、部分补丁/噪声补丁 canary，不再要求 `harbor` CLI；难度改为目标模型 k 次采样的通过率分档（hard/medium/easy/trivial/unsolved/unmeasured）并写回 `task.toml`、`verification.json`、`dataset_summary.json`。缺陷注入样本现在携带关联测试和 verifier，可进入 Harbor。详见 `docs/EVIDENCE-SCREENING.md`。
+
 ## 9. 推理类扩展
 
 用一个小规模数学题集验证扩展边界。新增题库 Source、变体 Generator、解析和数学等价 Verifier，并注册面向该类型的提示和 JSONL 映射。变体要在定义域内有唯一解或明确可接受答案集合，保证题面充分。用独立的答案检查与人工抽检验证种子和变体。同一母题的变体使用相同 task_family_id，先切分再采样教师回答。题库可复用公共清洗、教师采样、难度分层、血缘与发布。需要工具操作的推理题再加 Harbor 环境适配。
