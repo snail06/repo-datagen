@@ -164,6 +164,7 @@ button:disabled { opacity: .55; cursor: default; }
 .status.completed, .type-badge.clean { background: #e6f5ef; color: #11634c; }
 .type-badge.raw { background: #eef0ff; color: #3543a6; }
 .status.failed, .error { background: #fff0f2; color: #9b213c; }
+.status.shortfall { background: #fff4da; color: #704d13; }
 .error { margin-bottom: 10px; padding: 7px 10px; border-radius: 7px; overflow-wrap: anywhere; }
 .empty { padding: 20px 12px; border-radius: 9px; background: #f5f7fb; color: var(--muted); text-align: center; }
 .funnel { display: grid; gap: 7px; }

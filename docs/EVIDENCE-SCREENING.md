@@ -221,3 +221,7 @@ quality_profile: standard   # strict | standard | static
 - SFT 集：可使用 `route == "sft_only"` 的 p=1 任务做示范轨迹；不要把 `trivial` 混入 RL。
 - 储备：`unsolved` 先检查题面/环境/测试，再返修；不要直接把 p=0 当 hard 发布。
 - 发布前用实际训练模型跑一次 `datagen screen`，并保留 `dataset_summary.json` 与 `selection.json` 作为版本证据。
+
+## 7. 训练包准入
+
+`harbor-candidates.zip` 用于检查候选和证据。`harbor-rl-train.zip` 只包含同时通过 Docker 对照、具备 F2P/P2P、完成基准模型难度筛查、通过采样配额且属于训练划分的任务。零通过时不会生成训练包。工作台要求至少 3 次有效难度试验，基础设施失败不会充当有效结果。

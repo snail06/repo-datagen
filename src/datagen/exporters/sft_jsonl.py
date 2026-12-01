@@ -36,12 +36,13 @@ def _conversations(s: Sample, reasoning_mode: str, system: str | None) -> Iterat
 class SFTJsonlExporter(Exporter):
     def __init__(self, ctx, format: str = "messages", reasoning: str = "field", system_prompt: str | None = None,
                  val_ratio: float = 0.02, seed: int = 0, include_logprobs: bool = False,
-                 include_meta: bool = True):
+                 include_meta: bool = True, train_target: int | None = None):
         super().__init__(ctx)
         assert format in ("messages", "alpaca", "preference")
         self.format, self.reasoning, self.system = format, reasoning, system_prompt
         self.val_ratio, self.seed = val_ratio, seed
         self.include_logprobs, self.include_meta = include_logprobs, include_meta
+        self.train_target = train_target
 
     def _rows(self, samples: list[Sample]) -> Iterator[dict[str, Any]]:
         for s in samples:
@@ -102,6 +103,9 @@ class SFTJsonlExporter(Exporter):
                         size = new_size
             val = [row for key in keys if key in val_keys for row in groups[key]]
             train = [row for key in keys if key not in val_keys for row in groups[key]]
+        eligible = len(train)
+        if self.train_target is not None:
+            train = train[:self.train_target]
         out_dir.mkdir(parents=True, exist_ok=True)
         write_jsonl(out_dir / "train.jsonl", train)
         val_path = out_dir / "val.jsonl"
@@ -112,6 +116,7 @@ class SFTJsonlExporter(Exporter):
         card = {
             "format": self.format, "reasoning": self.reasoning,
             "num_train": len(train), "num_val": len(val),
+            "eligible_train": eligible,
             "kinds": dict(Counter(s.kind for s in samples)),
             "repos": dict(Counter(s.source.get("repo") for s in samples)),
             "teachers": dict(Counter(t.model for s in samples for t in s.trajectories)),

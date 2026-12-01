@@ -35,7 +35,7 @@
         <form id="run-form">
           <div class="field-row wide">
             <label class="field">数据集名称<input name="name" required maxlength="80" value="pricing-demo"></label>
-            <label class="field">目标条数<input type="number" name="target" min="1" max="200" value="20" required><small class="result-note">最终希望交付的合格任务数；不足时自动补轮。</small></label>
+            <label class="field">最终交付数量<input type="number" name="target_count" min="1" max="200" value="20" required><small class="result-note">每种所选格式的合格数量；不足时自动补轮。</small></label>
           </div>
           <div class="field-row wide">
             <label class="field">质量档<select name="quality_profile"><option value="strict">严格：Docker 证据 + 模型难度</option><option value="standard" selected>标准：Docker 证据，难度可未测</option><option value="static">静态：仅规则检查</option></select></label>
@@ -70,7 +70,7 @@
             <div id="generate-evidence-fields" hidden>
               <div class="field-row">
                 <label class="field">证据重复次数<input name="evidence_trials" type="number" min="1" max="5" value="2"></label>
-                <label class="field">难度采样次数（k）<input name="screen_k" type="number" min="1" max="10" value="3"></label>
+                <label class="field">难度采样次数（k）<input name="screen_k" type="number" min="3" max="10" value="3"></label>
               </div>
               <label class="simple"><input type="checkbox" name="screen_difficulty">按目标模型采样测难度；服务不可用时标记 unmeasured 而不是丢弃</label>
             </div>
